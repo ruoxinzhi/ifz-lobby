@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -272,12 +273,44 @@ def download(url, limit=MAX_ARCHIVE):
     return body
 
 
-def fetch_latest(root):
-    pointer = json.loads(download("https://api.github.com/repos/%s/git/ref/heads/%s" %
-                                  (REPOSITORY, CHANNEL), 65536))
-    commit = pointer.get("object", {}).get("sha", "")
+def published_commit():
+    try:
+        pointer = json.loads(download("https://api.github.com/repos/%s/git/ref/heads/%s" %
+                                      (REPOSITORY, CHANNEL), 65536))
+        commit = pointer.get("object", {}).get("sha", "")
+    except (OSError, urllib.error.URLError) as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            exc.close()
+        # Shared hosting can exhaust anonymous API quotas. Git's HTTPS reference
+        # advertisement supplies the same immutable commit without a server token.
+        body = download("https://github.com/%s.git/info/refs?service=git-upload-pack" %
+                        REPOSITORY, 65536)
+        if not body.startswith(b"001e# service=git-upload-pack\n0000"):
+            raise ValueError("invalid Git reference advertisement")
+        offset = 0
+        commit = ""
+        while offset < len(body):
+            if offset + 4 > len(body):
+                raise ValueError("truncated Git reference packet")
+            size = int(body[offset:offset + 4], 16)
+            if size == 0:
+                offset += 4
+                continue
+            if size < 4 or offset + size > len(body):
+                raise ValueError("invalid Git reference packet size")
+            line = body[offset + 4:offset + size].split(b"\0", 1)[0].rstrip(b"\n")
+            offset += size
+            if line[41:] == ("refs/heads/" + CHANNEL).encode("ascii"):
+                if commit or line[40:41] != b" ":
+                    raise ValueError("ambiguous Git publication reference")
+                commit = line[:40].decode("ascii")
     if not REVISION.fullmatch(commit):
         raise ValueError("invalid published Git commit")
+    return commit
+
+
+def fetch_latest(root):
+    commit = published_commit()
     manifest = json.loads(download("https://raw.githubusercontent.com/%s/%s/release.json" %
                                    (REPOSITORY, commit), 65536))
     if not is_candidate(root, manifest):

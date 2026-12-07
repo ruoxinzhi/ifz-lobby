@@ -9,8 +9,8 @@ Credentials, room data, telemetry and local operational evidence stay outside Gi
 - [x] Confirm the repositories, existing credentials and server control channels.
 - [x] Consolidate the newer server implementation into the server repository.
 - [x] Add complete release packages, node profiles, validation and rollback tests.
-- [ ] Publish only CI-validated packages through an immutable GitHub release reference.
-- [ ] Publish the local operations tools in a private GitHub repository.
+- [x] Publish only CI-validated packages through an immutable GitHub release reference.
+- [x] Publish the local operations tools in a private GitHub repository.
 - [ ] Install the update mechanism on all three nodes and verify an automatic update.
 - [ ] Record deployed revisions and the local edit/commit/push workflow.
 
@@ -38,3 +38,16 @@ configuration validation, singleton locking, lobby/relay, admin authentication,
 telemetry, process recovery and failed-release rollback. The operations repository
 passed 31 offline tests. Local Windows checks also passed; Linux-only behavior was
 then verified on the isolated Linux candidate, outside the live service directory.
+
+The first publication `eb70f1942e66d61ddd76eb4427bcd0d2da734e28` passed
+GitHub Actions run `47837400309` on Python 3.11 and 3.14. All three nodes adopted
+that release. The operations tools are published privately in `ruoxinzhi/ifz-ops`;
+its first CI run `47837714621` passed. The operations suite now has 34 tests,
+including managed-host rename compatibility, failure restoration and permission refusal.
+
+Production inspection found anonymous GitHub API quota failures on the Hong Kong
+shared egress. The next publication adds Git HTTPS reference discovery as a bounded
+fallback while retaining immutable-commit downloads and complete package validation.
+Its regression reproduces a 403 and verifies successful candidate staging; malformed
+and wrong-branch advertisements remain rejected. Linux verification also exercised
+the real Git HTTPS endpoint before running all seven suites successfully.

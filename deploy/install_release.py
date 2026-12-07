@@ -17,11 +17,7 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     if (root / ".deploy/state.json").exists():
         raise ValueError("already installed; the running updater manages subsequent releases")
-    pointer = json.loads(release.download("https://api.github.com/repos/%s/git/ref/heads/%s" %
-                                          (release.REPOSITORY, release.CHANNEL), 65536))
-    commit = pointer["object"]["sha"]
-    if not release.REVISION.fullmatch(commit):
-        raise ValueError("invalid publication commit")
+    commit = release.published_commit()
     manifest = release.stage_archive(root, release.download("https://codeload.github.com/%s/zip/%s" %
                                                            (release.REPOSITORY, commit)))
     release.initialize(root, options.node, manifest["revision"])

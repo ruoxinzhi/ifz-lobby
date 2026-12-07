@@ -7,6 +7,8 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import urllib.error
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -111,6 +113,46 @@ class ReleaseTest(unittest.TestCase):
         older = dict(self.manifest, revision="b" * 40, sequence=0)
         self.assertFalse(release.is_candidate(self.root, older))
         self.assertFalse(release.is_candidate(self.root, self.manifest))
+
+    def test_api_rate_limit_still_stages_the_exact_published_git_commit(self):
+        release.stage_archive(self.root, self.archive())
+        release.initialize(self.root, "noble", "a" * 40)
+        candidate = dict(self.manifest, revision="c" * 40, sequence=2)
+        advertisement = (b"001e# service=git-upload-pack\n0000003f"
+                         + b"b" * 40 + b" refs/heads/deploy\n0000")
+        responses = {
+            "https://github.com/ruoxinzhi/ifz-lobby.git/info/refs?service=git-upload-pack": advertisement,
+            "https://raw.githubusercontent.com/ruoxinzhi/ifz-lobby/" + "b" * 40 + "/release.json":
+                json.dumps(candidate).encode(),
+            "https://codeload.github.com/ruoxinzhi/ifz-lobby/zip/" + "b" * 40:
+                self.archive(candidate),
+        }
+
+        def download(url, limit=release.MAX_ARCHIVE):
+            if url.startswith("https://api.github.com/"):
+                raise urllib.error.HTTPError(url, 403, "rate limit", {}, None)
+            return responses[url]
+
+        with mock.patch.object(release, "download", side_effect=download):
+            staged = release.fetch_latest(self.root)
+        self.assertEqual(staged["revision"], "c" * 40)
+        self.assertEqual((release.release_dir(self.root, "c" * 40) / "main.py").read_bytes(),
+                         self.files["main.py"])
+        self.assertEqual(release.load_state(self.root)["current"], "a" * 40)
+
+    def test_reference_fallback_rejects_truncated_or_wrong_branch_advertisements(self):
+        for advertisement in (b"001e# service=git-upload-pack\n0000003f" + b"b" * 5,
+                              b"003d" + b"b" * 40 + b" refs/heads/main\n0000",
+                              b"003f" + b"z" * 40 + b" refs/heads/deploy\n0000"):
+            def download(url, limit=release.MAX_ARCHIVE):
+                if url.startswith("https://api.github.com/"):
+                    raise urllib.error.HTTPError(url, 403, "rate limit", {}, None)
+                return advertisement
+
+            with self.subTest(advertisement=advertisement), \
+                 mock.patch.object(release, "download", side_effect=download), \
+                 self.assertRaises(ValueError):
+                release.fetch_latest(self.root)
 
     def test_idle_switch_requires_no_rooms_or_waiting_relay_hosts(self):
         self.assertTrue(idle({"rooms": 0, "relay_rooms": 0, "pairs": 0}))
