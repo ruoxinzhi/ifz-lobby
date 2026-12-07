@@ -11,8 +11,8 @@ Credentials, room data, telemetry and local operational evidence stay outside Gi
 - [x] Add complete release packages, node profiles, validation and rollback tests.
 - [x] Publish only CI-validated packages through an immutable GitHub release reference.
 - [x] Publish the local operations tools in a private GitHub repository.
-- [ ] Install the update mechanism on all three nodes and verify an automatic update.
-- [ ] Record deployed revisions and the local edit/commit/push workflow.
+- [x] Install the update mechanism on all three nodes and verify an automatic update.
+- [x] Record deployed revisions and the local edit/commit/push workflow.
 
 ## Contracts
 
@@ -51,3 +51,24 @@ fallback while retaining immutable-commit downloads and complete package validat
 Its regression reproduces a 403 and verifies successful candidate staging; malformed
 and wrong-branch advertisements remain rejected. Linux verification also exercised
 the real Git HTTPS endpoint before running all seven suites successfully.
+
+## Live acceptance
+
+All three production nodes automatically moved from `eb70f1942e66d61ddd76eb4427bcd0d2da734e28`
+to `230763566870a4cb6dbeca996404d741745a4d29`, after successful Actions run
+`47845778543`. No manual uploads or restarts were used for that update. The earlier
+first installation used backup-and-readback SFTP migration; Singapore additionally
+used one controlled restart of its exact existing entry process.
+
+The live relay probe passed on every node with seven simultaneous guests, 4096
+binary bytes per direction per guest, overflow rejection, seat cleanup and admin
+authentication. The discovery responses are identical across the three endpoints.
+Every node retains its local admin token and telemetry directories; live data is
+outside the release file allowlist. Failed-release rollback was exercised in the
+isolated Linux process suite, not by deliberately breaking production.
+
+The everyday workflow is documented in README: run the tests, commit the intended
+server files and push `main`. CI alone publishes `deploy`. Operations tools are in
+the separate private repository; their changes do not install a service on the nodes.
+Configuration ownership is explicit: managed nodes reject legacy direct config pushes
+and direct operators to the server repository. The operations suite has 36 tests.
