@@ -1,0 +1,124 @@
+"""Release package validation, rollback and persistent-data boundaries."""
+import copy
+import hashlib
+import io
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from deploy import release
+from deploy.runner import idle
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.manifest, self.files = release.build_package(ROOT, "a" * 40, 1)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def archive(self, manifest=None, contents=None):
+        result = io.BytesIO()
+        with zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as output:
+            for name, body in (contents or self.files).items():
+                output.writestr("release/" + name, body)
+            output.writestr("release/release.json", json.dumps(manifest or self.manifest))
+        return result.getvalue()
+
+    def test_verified_bundle_stages_without_touching_running_files_or_data(self):
+        for name, body in {"rooms.json": b"live rooms", "admin.token": b"private token",
+                           "main.py": b"old entry"}.items():
+            (self.root / name).write_bytes(body)
+        staged = release.stage_archive(self.root, self.archive())
+        self.assertEqual(staged["revision"], "a" * 40)
+        self.assertEqual((self.root / "main.py").read_bytes(), b"old entry")
+        self.assertEqual((self.root / "rooms.json").read_bytes(), b"live rooms")
+        self.assertEqual((self.root / "admin.token").read_bytes(), b"private token")
+        self.assertEqual((release.release_dir(self.root, "a" * 40) / "servers.json").read_bytes(),
+                         self.files["servers.json"])
+
+    def test_hash_mismatch_keeps_candidate_out_of_the_release_directory(self):
+        contents = dict(self.files, **{"main.py": b"print('tampered')\n"})
+        with self.assertRaises(ValueError):
+            release.stage_archive(self.root, self.archive(contents=contents))
+        self.assertFalse(release.release_dir(self.root, "a" * 40).exists())
+
+    def test_valid_hash_does_not_allow_python_syntax_errors(self):
+        contents = dict(self.files, **{"main.py": b"def broken(:\n"})
+        manifest = copy.deepcopy(self.manifest)
+        manifest["files"]["main.py"] = {"bytes": len(contents["main.py"]),
+                                       "sha256": hashlib.sha256(contents["main.py"]).hexdigest()}
+        with self.assertRaises(ValueError):
+            release.stage_archive(self.root, self.archive(manifest, contents))
+
+    def test_package_cannot_write_secrets_or_escape_the_release_directory(self):
+        for forbidden in ("admin.token", "../outside.txt", "rooms.json"):
+            with self.subTest(path=forbidden):
+                contents = dict(self.files, **{forbidden: b"overwrite"})
+                manifest = copy.deepcopy(self.manifest)
+                manifest["files"][forbidden] = {"bytes": 9,
+                                                "sha256": hashlib.sha256(b"overwrite").hexdigest()}
+                with self.assertRaises(ValueError):
+                    release.stage_archive(self.root, self.archive(manifest, contents))
+        self.assertFalse((self.root.parent / "outside.txt").exists())
+
+    def test_node_configuration_is_validated_before_switching(self):
+        contents = dict(self.files)
+        config = json.loads(contents["config/nodes.json"])
+        config["nodes"]["sgp01"]["port"] = 25380
+        contents["config/nodes.json"] = json.dumps(config).encode()
+        manifest = copy.deepcopy(self.manifest)
+        manifest["files"]["config/nodes.json"] = {
+            "bytes": len(contents["config/nodes.json"]),
+            "sha256": hashlib.sha256(contents["config/nodes.json"]).hexdigest()}
+        with self.assertRaises(ValueError):
+            release.stage_archive(self.root, self.archive(manifest, contents))
+
+    def test_accept_and_reject_preserve_the_last_good_release_and_live_data(self):
+        release.stage_archive(self.root, self.archive())
+        release.initialize(self.root, "sgp01", "a" * 40)
+        (self.root / "rooms.json").write_bytes(b"live rooms")
+        (self.root / "admin.token").write_bytes(b"private token")
+        changed = copy.deepcopy(self.manifest)
+        changed.update(revision="b" * 40, sequence=2)
+        release.stage_archive(self.root, self.archive(changed))
+        release.request_switch(self.root, "b" * 40)
+        self.assertEqual(release.load_state(self.root)["current"], "a" * 40)
+        release.reject(self.root, "b" * 40, "health failed")
+        state = release.load_state(self.root)
+        self.assertEqual(state["current"], "a" * 40)
+        self.assertIsNone(state["pending"])
+        self.assertFalse(release.is_candidate(self.root, changed))
+        good = copy.deepcopy(self.manifest)
+        good.update(revision="c" * 40, sequence=3)
+        release.stage_archive(self.root, self.archive(good))
+        release.request_switch(self.root, "c" * 40)
+        release.accept(self.root, "c" * 40)
+        self.assertEqual(release.load_state(self.root)["previous"], "a" * 40)
+        self.assertEqual((self.root / "rooms.json").read_bytes(), b"live rooms")
+        self.assertEqual((self.root / "admin.token").read_bytes(), b"private token")
+
+    def test_old_or_repeated_publications_do_not_replace_the_running_release(self):
+        release.stage_archive(self.root, self.archive())
+        release.initialize(self.root, "noble", "a" * 40)
+        older = dict(self.manifest, revision="b" * 40, sequence=0)
+        self.assertFalse(release.is_candidate(self.root, older))
+        self.assertFalse(release.is_candidate(self.root, self.manifest))
+
+    def test_idle_switch_requires_no_rooms_or_waiting_relay_hosts(self):
+        self.assertTrue(idle({"rooms": 0, "relay_rooms": 0, "pairs": 0}))
+        for active in ({"rooms": 1, "relay_rooms": 0, "pairs": 0},
+                       {"rooms": 0, "relay_rooms": 1, "pairs": 0},
+                       {"rooms": 0, "relay_rooms": 1, "pairs": 1}, None, {}):
+            self.assertFalse(idle(active))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

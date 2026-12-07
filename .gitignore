@@ -13,3 +13,10 @@ __pycache__/
 .supervisor-handoff
 lobby_server.py.bak
 lobby_server.py.new
+.deploy/
+.node.json
+admin.token
+telemetry/
+release.json
+.cache/
+*.release-tmp

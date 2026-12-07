@@ -1,0 +1,67 @@
+name: Validate and Publish Servers
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-publication
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.11', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -u -B tests/run_all.py
+      - run: find deploy -name '*.sh' -exec sh -n {} \;
+
+  publish:
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Build the verified public release
+        env:
+          RELEASE_REVISION: ${{ github.sha }}
+          RELEASE_SEQUENCE: ${{ github.run_number }}
+        run: >-
+          python -B deploy/build_release.py
+          --output "$RUNNER_TEMP/ifz-publication"
+          --revision "$RELEASE_REVISION"
+          --sequence "$RELEASE_SEQUENCE"
+      - name: Publish the validated deploy channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REVISION: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest="$(gh api repos/ruoxinzhi/ifz-lobby/git/ref/heads/main --jq .object.sha)"
+          if [ "$latest" != "$RELEASE_REVISION" ]; then
+            echo 'A newer main revision is pending validation; skipping this publication.'
+            exit 0
+          fi
+          cd "$RUNNER_TEMP/ifz-publication"
+          git init -b deploy
+          git config user.name 'ifz-release[bot]'
+          git config user.email 'ifz-release[bot]@users.noreply.github.com'
+          git add .
+          git commit -m "Publish verified server source $RELEASE_REVISION"
+          git remote add origin https://github.com/ruoxinzhi/ifz-lobby.git
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push --force origin HEAD:refs/heads/deploy

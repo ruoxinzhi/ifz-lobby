@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "repository": "ruoxinzhi/ifz-lobby",
+  "channel": "deploy",
+  "common": {
+    "check_seconds": 120,
+    "startup_seconds": 35,
+    "health_seconds": 15,
+    "max_rss_mb": 384,
+    "relay_seats": 7,
+    "max_rooms": 120,
+    "max_rooms_per_ip": 8,
+    "nofile": 65535
+  },
+  "nodes": {
+    "noble": {"port": 30811},
+    "de3": {"port": 28068},
+    "sgp01": {"port": 26475, "ssh_port": 25380}
+  }
+}

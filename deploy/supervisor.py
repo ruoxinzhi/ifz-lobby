@@ -40,9 +40,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 TARGET = os.path.join(ROOT, "lobby_server.py")
 BACKUP = TARGET + ".bak"
-LOG = os.path.join(ROOT, "supervisor.log")
-HEARTBEAT = os.path.join(ROOT, ".supervisor.heartbeat")
-LOCK = os.path.join(ROOT, ".supervisor.lock")
+INSTALL_ROOT = os.environ.get("IFZ_INSTALL_ROOT") or ROOT
+LOG = os.path.join(INSTALL_ROOT, "supervisor.log")
+HEARTBEAT = os.path.join(INSTALL_ROOT, ".supervisor.heartbeat")
+LOCK = os.path.join(INSTALL_ROOT, ".supervisor.lock")
 
 SUPERVISOR_VERSION = "2"
 
@@ -79,6 +80,7 @@ STARTUP_GRACE = 15.0       # 启动后多久内必须能返回 /health
 HEALTH_FAILS = 3           # 连续几次探活失败才重启（防一次网络抖动误杀）
 
 _stopping = False
+_lock_handle = None
 
 
 def log(msg):
@@ -111,10 +113,12 @@ def acquire_lock():
 
     非 POSIX 平台没有 fcntl，退化成「直接放行」——本地调试够用。
     """
+    global _lock_handle
     try:
         import fcntl
     except Exception:
         return True
+    f = None
     try:
         f = open(LOCK, "a+")
         fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -122,8 +126,11 @@ def acquire_lock():
         f.truncate()
         f.write(str(os.getpid()))
         f.flush()
+        _lock_handle = f
         return True
     except Exception:
+        if f is not None:
+            f.close()
         return False
 
 
@@ -146,7 +153,11 @@ def reap_orphans():
                 raw = f.read()
         except Exception:
             continue
-        if b"lobby_server.py" not in raw:
+        args = raw.split(b"\x00")
+        release_prefix = os.fsencode(os.path.join(INSTALL_ROOT, ".deploy", "releases") + os.sep)
+        owned_server = any(arg.startswith(release_prefix) and arg.endswith(b"/lobby_server.py")
+                           for arg in args)
+        if os.fsencode(TARGET) not in args and not owned_server:
             continue
         # 只收「父进程已经是 init」的孤儿。父进程还活着的进程有人在管，
         # 贸然杀掉会让正在服务的实例断线；而且 2026-11-27 那次在多孤儿
@@ -290,9 +301,12 @@ class Child(object):
         env["IFZ_LOBBY_PORT"] = str(PORT)
         env["IFZ_SUPERVISOR_VERSION"] = SUPERVISOR_VERSION
         env.setdefault("IFZ_LOBBY_DATA", os.path.join(ROOT, "rooms.json"))
-        out = open(os.path.join(ROOT, "lobby.log"), "ab", buffering=0)
-        self.proc = subprocess.Popen([sys.executable, TARGET],
-                                     cwd=ROOT, env=env, stdout=out, stderr=out)
+        out = open(os.path.join(INSTALL_ROOT, "lobby.log"), "ab", buffering=0)
+        try:
+            self.proc = subprocess.Popen([sys.executable, TARGET],
+                                         cwd=ROOT, env=env, stdout=out, stderr=out)
+        finally:
+            out.close()
         self.started_at = time.time()
         log("started lobby_server pid=%d port=%d" % (self.proc.pid, PORT))
         touch_heartbeat(self)
@@ -391,6 +405,7 @@ def touch_heartbeat(child, extra=""):
             "child_rss_mb": round(rss_mb(child.pid), 1) if child.pid > 0 else 0.0,
             "version": version_of(read_local()),
             "port": PORT,
+            "revision": os.environ.get("IFZ_DEPLOYMENT_REVISION", ""),
             "note": extra,
         }
         tmp = HEARTBEAT + ".tmp"
@@ -510,6 +525,9 @@ def main():
 
 
 if __name__ == "__main__":
+    if (os.environ.get("IFZ_MANAGED_RUNTIME") != "1"
+            and os.path.isfile(os.path.join(ROOT, ".deploy", "state.json"))):
+        os.execv(sys.executable, [sys.executable, "-u", "-B", os.path.join(ROOT, "main.py")])
     try:
         sys.exit(main())
     except KeyboardInterrupt:
