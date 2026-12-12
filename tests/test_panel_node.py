@@ -1,5 +1,6 @@
 """First install and fixed-address validation for the Python-only panel node."""
 import io
+import importlib.util
 import json
 import pathlib
 import sys
@@ -11,6 +12,14 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from deploy import panel_start, release
+
+
+def load_root_panel_entry():
+    path = ROOT / "panel_start.py"
+    spec = importlib.util.spec_from_file_location("ifz_lobby_panel_root", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class PanelNodeTest(unittest.TestCase):
@@ -32,7 +41,9 @@ class PanelNodeTest(unittest.TestCase):
 
     def test_published_configuration_accepts_only_the_registered_ip_and_port(self):
         config = release.validate_configuration(self.files)
-        self.assertEqual(config["nodes"]["panel01"]["port"], 31037)
+        self.assertEqual(set(config["nodes"]), {"noble", "noble02", "altara01"})
+        self.assertEqual(config["nodes"]["noble02"]["port"], 31037)
+        self.assertEqual(config["nodes"]["altara01"]["port"], 26475)
 
         for endpoint in ("http://5.175.222.203:31037", "http://5.175.222.202:31038"):
             with self.subTest(endpoint=endpoint):
@@ -53,8 +64,20 @@ class PanelNodeTest(unittest.TestCase):
 
         self.assertEqual(installed["revision"], "a" * 40)
         self.assertEqual(json.loads((self.root / ".node.json").read_text(encoding="utf-8"))["node"],
-                         "panel01")
+                         "noble02")
         self.assertEqual((self.root / "rooms.json").read_bytes(), live_rooms)
+
+    def test_first_start_uses_manifest_revision_not_deploy_branch_commit(self):
+        published_revision = "a" * 40
+        source_revision = "b" * 40
+        self.manifest["revision"] = source_revision
+        with mock.patch.object(panel_start, "load_release", return_value=release), \
+             mock.patch.object(release, "published_commit", return_value=published_revision), \
+             mock.patch.object(release, "download", return_value=self.archive()):
+            installed = panel_start.ensure_installed(self.root)
+
+        self.assertEqual(installed["revision"], source_revision)
+        self.assertEqual(release.load_state(self.root)["current"], source_revision)
 
     def test_first_start_fetches_the_release_engine_as_python(self):
         engine_source = (ROOT / "deploy" / "release.py").read_bytes()
@@ -62,6 +85,56 @@ class PanelNodeTest(unittest.TestCase):
             engine = panel_start.load_release(self.root)
         self.assertEqual(engine.REPOSITORY, "ruoxinzhi/ifz-lobby")
         self.assertTrue((self.root / "deploy" / "release.py").is_file())
+
+    def test_first_start_refreshes_a_stale_release_engine(self):
+        engine_path = self.root / "deploy" / "release.py"
+        engine_path.parent.mkdir(parents=True)
+        engine_path.write_bytes(b"stale_engine = True\n")
+        current_engine = (ROOT / "deploy" / "release.py").read_bytes()
+        with mock.patch.object(panel_start, "download", return_value=current_engine):
+            engine = panel_start.load_release(self.root)
+
+        self.assertEqual(engine.REPOSITORY, "ruoxinzhi/ifz-lobby")
+        self.assertEqual(engine_path.read_bytes(), current_engine)
+
+    def test_root_panel_entry_refreshes_an_existing_deploy_entry(self):
+        self.assertTrue((ROOT / "panel_start.py").is_file())
+        entry = load_root_panel_entry()
+        target = self.root / "deploy" / "panel_start.py"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"stale_entry = True\n")
+        current_entry = (ROOT / "deploy" / "panel_start.py").read_bytes()
+
+        with mock.patch.object(entry, "download", return_value=current_entry):
+            changed = entry.refresh(self.root)
+
+        self.assertTrue(changed)
+        self.assertEqual(target.read_bytes(), current_entry)
+
+    def test_root_panel_entry_uses_valid_local_entry_when_network_is_unavailable(self):
+        self.assertTrue((ROOT / "panel_start.py").is_file())
+        entry = load_root_panel_entry()
+        target = self.root / "deploy" / "panel_start.py"
+        target.parent.mkdir(parents=True)
+        current_entry = (ROOT / "deploy" / "panel_start.py").read_bytes()
+        target.write_bytes(current_entry)
+
+        with mock.patch.object(entry, "download", side_effect=OSError("offline")):
+            changed = entry.refresh(self.root)
+
+        self.assertFalse(changed)
+        self.assertEqual(target.read_bytes(), current_entry)
+
+    def test_release_engine_network_failure_can_use_a_valid_local_copy(self):
+        engine_path = self.root / "deploy" / "release.py"
+        engine_path.parent.mkdir(parents=True)
+        engine_source = (ROOT / "deploy" / "release.py").read_bytes()
+        engine_path.write_bytes(engine_source)
+        with mock.patch.object(panel_start, "download", side_effect=OSError("offline")):
+            engine = panel_start.load_release(self.root)
+
+        self.assertEqual(engine.REPOSITORY, "ruoxinzhi/ifz-lobby")
+        self.assertEqual(engine_path.read_bytes(), engine_source)
 
     def test_panel_entry_refuses_to_repurpose_another_node_installation(self):
         state = self.root / ".deploy" / "state.json"

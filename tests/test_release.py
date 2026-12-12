@@ -14,7 +14,7 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from deploy import release
-from deploy.runner import idle
+from deploy.runner import canonical_node, idle
 
 
 class ReleaseTest(unittest.TestCase):
@@ -74,7 +74,7 @@ class ReleaseTest(unittest.TestCase):
     def test_node_configuration_is_validated_before_switching(self):
         contents = dict(self.files)
         config = json.loads(contents["config/nodes.json"])
-        config["nodes"]["sgp01"]["port"] = 25380
+        config["nodes"]["altara01"]["port"] = 25380
         contents["config/nodes.json"] = json.dumps(config).encode()
         manifest = copy.deepcopy(self.manifest)
         manifest["files"]["config/nodes.json"] = {
@@ -83,9 +83,16 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.stage_archive(self.root, self.archive(manifest, contents))
 
+    def test_retired_altara_identity_maps_to_the_current_profile(self):
+        config = json.loads(self.files["config/nodes.json"])
+        self.assertEqual(canonical_node("sgp01", config), "altara01")
+        self.assertEqual(canonical_node("altara01", config), "altara01")
+        with self.assertRaises(ValueError):
+            canonical_node("de3", config)
+
     def test_accept_and_reject_preserve_the_last_good_release_and_live_data(self):
         release.stage_archive(self.root, self.archive())
-        release.initialize(self.root, "sgp01", "a" * 40)
+        release.initialize(self.root, "altara01", "a" * 40)
         (self.root / "rooms.json").write_bytes(b"live rooms")
         (self.root / "admin.token").write_bytes(b"private token")
         changed = copy.deepcopy(self.manifest)

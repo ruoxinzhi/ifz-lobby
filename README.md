@@ -33,7 +33,7 @@ Git 提交中的完整文件，检查文件清单、大小、SHA-256、Python �
 | 内容 | 文件 |
 |---|---|
 | 客户端收到的节点列表 | `servers.json` |
-| 四台端口、轮询间隔、容量、健康检查、内存阈值 | `config/nodes.json` |
+| 三台端口、轮询间隔、容量、健康检查、内存阈值 | `config/nodes.json` |
 | 大厅、中转、遥测和管理 API | `lobby_server.py` |
 | 运行版本切换与健康回滚 | `deploy/bootstrap.py`、`deploy/runner.py` |
 | 发布包校验、安装、数据边界 | `deploy/release.py` |
@@ -43,35 +43,34 @@ Git 提交中的完整文件，检查文件清单、大小、SHA-256、Python �
 | 节点身份 | 对外服务地址 | 安装目录 |
 |---|---|---|
 | `noble` | `http://host.noblehost.cc:30811` | `/home/container` |
-| `de3` | `http://de3.nodaroo.fun:28068` | `/home/container` |
-| `sgp01` | `http://sg-sgp05.altare.global:26475` | `/opt/ifz-lobby` |
-| `panel01` | `http://5.175.222.202:31037` | `/home/container` |
+| `noble02` | `http://5.175.222.202:31037` | `/home/container` |
+| `altara01` | `http://sg-sgp05.altare.global:26475` | `/opt/ifz-lobby` |
 
-新加坡保留 `sgp01` 作为运维身份，SSH 端口是 25380，业务端口是 26475。
+Altara 新加坡节点的 SSH 端口是 25380，业务端口是 26475。
 修改业务端口时同时修改 `servers.json`，并先确认托管平台已分配新端口。
-面板节点的 IP 与端口为精确登记值；其他裸 IP 不接受。管理密码和 SSH/SFTP 凭据不进入 GitHub。
+NobleHost 面板节点的 IP 与端口为精确登记值；其他裸 IP 不接受。管理密码和 SSH/SFTP 凭据不进入 GitHub。
 
 ## 首次安装
 
 先将本仓库文件放入新机器，执行：
 
 ```sh
-sh deploy/bootstrap.sh sgp01 /opt/ifz-lobby
+sh deploy/bootstrap.sh altara01 /opt/ifz-lobby
 ```
 
-香港和 de3 分别使用 `noble /home/container`、`de3 /home/container`。
+香港使用 `noble /home/container`。
 已初始化机器的面板入口仍然是 `python -u -B main.py`。无进程面板的容器可执行
-`sh deploy/start.sh` 后台启动，新加坡的登录 shell 钩子在 `deploy/profile-hook.sh`。
+`sh deploy/start.sh` 后台启动，Altara 新加坡节点的登录 shell 钩子在 `deploy/profile-hook.sh`。
 单实例锁会阻止重复启动。启用 systemd 时将 `deploy/ifz-lobby.service` 安装到
 系统服务目录；该服务同样运行 `main.py`。
 
 首次迁移会先保存旧脚本和配置，SFTP 节点借助现有守护进程交接，不要求 SSH。
 日常更新不需要 SFTP、SSH、服务器上的 Git 或服务器上的 GitHub 令牌。
 
-NobleHost 的 `panel01` 面板只接受 Python 启动文件：通过 SFTP 将 `deploy/panel_start.py`
-上传到服务器 `deploy/panel_start.py`，启动命令设为
-`python3 -u -B deploy/panel_start.py`。首次运行会从已验证的 `deploy` 发布分支安装节点配置，
-随后由同一入口守护并自动更新。面板需分配 TCP 业务端口 `31037`。启动器不会覆盖已有房间数据。
+NobleHost 的 `noble02` 面板只接受 Python 启动文件。服务器根目录 `panel_start.py` 负责加载
+`deploy/panel_start.py`；启动命令设为 `python3 -u -B panel_start.py`。首次运行会从已验证的
+`deploy` 发布分支安装节点配置，随后由同一入口守护并自动更新。面板需分配 TCP 业务端口
+`31037`。启动器不会覆盖已有房间数据。
 
 ## 数据与回滚
 
@@ -105,7 +104,7 @@ curl --fail http://127.0.0.1:26475/health
 python -m ifzops doctor --json
 python -m ifzops node status --json
 python -m ifzops config fix --json
-python -m ifzops logs sgp01 --lines 40 --json
+python -m ifzops logs altara01 --lines 40 --json
 ```
 
 `update.log` 记录发现、下载、延期和切换；`.deploy/runtime.json` 记录当前更新器；

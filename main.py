@@ -10,7 +10,7 @@ def main():
     root = Path(__file__).resolve().parent
     os.environ.setdefault("IFZ_INSTALL_ROOT", str(root))
     if not (root / ".deploy/state.json").is_file():
-        print("Install a node profile first: sh deploy/bootstrap.sh <noble|de3|sgp01> <directory>", flush=True)
+        print("Install a node profile first: sh deploy/bootstrap.sh <noble|noble02|altara01> <directory>", flush=True)
         return 1
     runpy.run_path(str(root / "deploy/bootstrap.py"), run_name="__main__")
     return 0

@@ -77,14 +77,15 @@ ADMIN_LOG_LINES_MAX = 2000
 
 
 # ---- 节点列表下发 ----
-# 玩家客户端只内置一个「引导地址」，真正有哪些大厅由这里说了算。加一台机器＝改
-# servers.json，不用重新编译客户端、不用发版，也不用管玩家本地那份 modpack.json。
+# 玩家客户端只内置一个「引导地址」，真正有哪些大厅由这里说了算。维护节点时同步更新
+# servers.json 和部署配置；无需重新编译客户端，也不用改玩家本地那份 modpack.json。
 # 文件缺失或写坏了就回退到 DEFAULT_SERVERS：下发故障不该让人开不了房。
 SERVERS_FILE = os.environ.get(
     "IFZ_SERVERS_FILE", os.path.join(os.path.dirname(DATA) or ".", "servers.json"))
 DEFAULT_SERVERS = [
     "http://host.noblehost.cc:30811",
-    "http://de3.nodaroo.fun:28068",
+    "http://5.175.222.202:31037",
+    "http://sg-sgp05.altare.global:26475",
 ]
 # 条数和长度都限死：玩家端会照单全收，一份被塞了垃圾的列表不该拖慢启动。
 MAX_SERVERS = 8

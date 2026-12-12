@@ -12,7 +12,7 @@ import urllib.request
 import zipfile
 
 FILES = (
-    "main.py", "lobby_server.py", "servers.json", "requirements.txt", "config/nodes.json",
+    "main.py", "panel_start.py", "lobby_server.py", "servers.json", "requirements.txt", "config/nodes.json",
     "deploy/bootstrap.py", "deploy/runner.py", "deploy/release.py", "deploy/supervisor.py",
     "deploy/panel_start.py", "deploy/start.sh", "deploy/bootstrap.sh", "deploy/install.sh", "deploy/update.sh",
     "deploy/ifz-lobby.service", "deploy/install_release.py", "deploy/build_release.py",
@@ -61,19 +61,21 @@ def validate_configuration(contents):
         value = common.get(name)
         if type(value) is not int or not low <= value <= high:
             raise ValueError("invalid deployment setting: " + name)
-    if set(config["nodes"]) != {"noble", "de3", "sgp01", "panel01"}:
+    expected_nodes = {
+        "noble": {"port": 30811},
+        "noble02": {"port": 31037},
+        "altara01": {"port": 26475, "ssh_port": 25380},
+    }
+    if config["nodes"] != expected_nodes:
         raise ValueError("unknown node profile")
     for node in config["nodes"].values():
         port = node.get("port")
         if type(port) is not int or not 1024 <= port <= 65535 or port == node.get("ssh_port"):
             raise ValueError("invalid or conflicting service port")
-    if config["nodes"]["panel01"] != {"port": 31037}:
-        raise ValueError("invalid panel node profile")
     servers = json.loads(contents["servers.json"]).get("servers")
     if servers != ["http://host.noblehost.cc:%d" % config["nodes"]["noble"]["port"],
-                   "http://de3.nodaroo.fun:%d" % config["nodes"]["de3"]["port"],
-                   "http://sg-sgp05.altare.global:%d" % config["nodes"]["sgp01"]["port"],
-                   "http://5.175.222.202:31037"]:
+                   "http://5.175.222.202:%d" % config["nodes"]["noble02"]["port"],
+                   "http://sg-sgp05.altare.global:%d" % config["nodes"]["altara01"]["port"]]:
         raise ValueError("discovery endpoints do not match the node profiles")
     return config
 

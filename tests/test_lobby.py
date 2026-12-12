@@ -106,9 +106,13 @@ def main():
 
         # ---- 节点列表下发：客户端只内置一个引导地址，其余由这里说了算 ----
         srv = get(base + "/api/servers")
+        expected_servers = ["http://host.noblehost.cc:30811",
+                            "http://5.175.222.202:31037",
+                            "http://sg-sgp05.altare.global:26475"]
         seed_file = os.path.join(os.path.dirname(data), "servers.json")
         check("the node list is served and seeded next to the data",
-              srv.get("ok") and srv.get("servers") and os.path.isfile(seed_file),
+              srv.get("ok") and srv.get("servers") == expected_servers
+              and os.path.isfile(seed_file),
               json.dumps(srv, ensure_ascii=False))
 
         with open(seed_file, "w", encoding="utf-8") as f:
@@ -121,7 +125,7 @@ def main():
             f.write("{broken")
         srv3 = get(base + "/api/servers")
         check("a corrupt node list still answers with the built-in seed",
-              len(srv3.get("servers") or []) >= 1, str(srv3.get("servers")))
+              srv3.get("servers") == expected_servers, str(srv3.get("servers")))
 
         codes = []
         for i in range(2):

@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release
 
 _stopping = False
+LEGACY_NODE_IDS = {"sgp01": "altara01"}
 
 
 def log(root, message):
@@ -38,6 +39,13 @@ def idle(result):
                 and result.get("pairs") == 0)
 
 
+def canonical_node(node, config):
+    node = LEGACY_NODE_IDS.get(node, node)
+    if node not in config.get("nodes", {}):
+        raise ValueError("release has no configuration for this node")
+    return node
+
+
 def _signal(signum, frame):
     global _stopping
     _stopping = True
@@ -47,8 +55,9 @@ def run():
     root = Path(os.environ["IFZ_INSTALL_ROOT"]).resolve()
     revision = os.environ["IFZ_RELEASE_REVISION"]
     directory = release.release_dir(root, revision)
-    node = json.loads((root / ".node.json").read_text(encoding="utf-8"))["node"]
     config = json.loads((directory / "config/nodes.json").read_text(encoding="utf-8"))
+    node = canonical_node(json.loads((root / ".node.json").read_text(encoding="utf-8"))["node"],
+                          config)
     common = config["common"]
     port = int(os.environ.get("IFZ_TEST_PORT") or config["nodes"][node]["port"])
     interval = int(os.environ.get("IFZ_RELEASE_CHECK_SECS", str(common["check_seconds"])))

@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 import runpy
 import sys
+import urllib.error
 import urllib.request
 
 REPOSITORY = "ruoxinzhi/ifz-lobby"
 RELEASE_ENGINE_URL = "https://raw.githubusercontent.com/%s/deploy/deploy/release.py" % REPOSITORY
-PANEL_NODE = "panel01"
+PANEL_NODE = "noble02"
 MAX_ENGINE_BYTES = 512 * 1024
 
 
@@ -26,9 +27,14 @@ def load_release(root):
     root = Path(root).resolve()
     path = root / "deploy" / "release.py"
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.is_file():
+    try:
         body = download(RELEASE_ENGINE_URL)
-        compile(body, str(path), "exec")
+    except (OSError, urllib.error.URLError):
+        if not path.is_file():
+            raise
+        body = path.read_bytes()
+    compile(body, str(path), "exec")
+    if not path.is_file() or path.read_bytes() != body:
         temporary = path.with_name(path.name + ".download")
         temporary.write_bytes(body)
         os.replace(temporary, path)
@@ -56,13 +62,11 @@ def ensure_installed(root):
         return None
 
     release = load_release(root)
-    revision = release.published_commit()
+    published_commit = release.published_commit()
     archive = release.download("https://codeload.github.com/%s/zip/%s" %
-                               (REPOSITORY, revision))
+                               (REPOSITORY, published_commit))
     manifest = release.stage_archive(root, archive)
-    if manifest["revision"] != revision:
-        raise ValueError("downloaded release does not match the published revision")
-    release.initialize(root, PANEL_NODE, revision)
+    release.initialize(root, PANEL_NODE, manifest["revision"])
     return manifest
 
 
@@ -71,7 +75,7 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     installed = ensure_installed(root)
     if installed:
-        print("[panel-start] installed panel01 revision=%s" % installed["revision"][:12], flush=True)
+        print("[panel-start] installed noble02 revision=%s" % installed["revision"][:12], flush=True)
     runpy.run_path(str(root / "deploy" / "bootstrap.py"), run_name="__main__")
     return 0
 
