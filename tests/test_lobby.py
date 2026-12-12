@@ -107,7 +107,7 @@ def main():
         # ---- 节点列表下发：客户端只内置一个引导地址，其余由这里说了算 ----
         srv = get(base + "/api/servers")
         expected_servers = ["http://host.noblehost.cc:30811",
-                            "http://5.175.222.202:31037",
+                            "http://de3.nodaroo.fun:28068",
                             "http://sg-sgp05.altare.global:26475"]
         seed_file = os.path.join(os.path.dirname(data), "servers.json")
         check("the node list is served and seeded next to the data",

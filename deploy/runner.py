@@ -40,7 +40,9 @@ def idle(result):
 
 
 def canonical_node(node, config):
-    node = LEGACY_NODE_IDS.get(node, node)
+    current = LEGACY_NODE_IDS.get(node)
+    if current in config.get("nodes", {}):
+        node = current
     if node not in config.get("nodes", {}):
         raise ValueError("release has no configuration for this node")
     return node

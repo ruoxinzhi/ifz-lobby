@@ -11,13 +11,16 @@ import urllib.error
 import urllib.request
 import zipfile
 
-FILES = (
-    "main.py", "panel_start.py", "lobby_server.py", "servers.json", "requirements.txt", "config/nodes.json",
+LEGACY_FILES = (
+    "main.py", "lobby_server.py", "servers.json", "requirements.txt", "config/nodes.json",
     "deploy/bootstrap.py", "deploy/runner.py", "deploy/release.py", "deploy/supervisor.py",
-    "deploy/panel_start.py", "deploy/start.sh", "deploy/bootstrap.sh", "deploy/install.sh", "deploy/update.sh",
+    "deploy/start.sh", "deploy/bootstrap.sh", "deploy/install.sh", "deploy/update.sh",
     "deploy/ifz-lobby.service", "deploy/install_release.py", "deploy/build_release.py",
     "deploy/profile-hook.sh", "tools/admin.html",
 )
+PANEL_FILES = ("panel_start.py", "deploy/panel_start.py")
+FILES = LEGACY_FILES
+SUPPORTED_FILE_SETS = (frozenset(LEGACY_FILES), frozenset(LEGACY_FILES + PANEL_FILES))
 REVISION = re.compile(r"^[0-9a-f]{40}$")
 REPOSITORY = "ruoxinzhi/ifz-lobby"
 CHANNEL = "deploy"
@@ -61,23 +64,47 @@ def validate_configuration(contents):
         value = common.get(name)
         if type(value) is not int or not low <= value <= high:
             raise ValueError("invalid deployment setting: " + name)
-    expected_nodes = {
+    legacy_nodes = {
+        "noble": {"port": 30811},
+        "de3": {"port": 28068},
+        "sgp01": {"port": 26475, "ssh_port": 25380},
+    }
+    legacy_servers = [
+        "http://host.noblehost.cc:30811",
+        "http://de3.nodaroo.fun:28068",
+        "http://sg-sgp05.altare.global:26475",
+    ]
+    current_nodes = {
         "noble": {"port": 30811},
         "noble02": {"port": 31037},
         "altara01": {"port": 26475, "ssh_port": 25380},
     }
-    if config["nodes"] != expected_nodes:
+    current_servers = [
+        "http://host.noblehost.cc:30811",
+        "http://5.175.222.202:31037",
+        "http://sg-sgp05.altare.global:26475",
+    ]
+    if config["nodes"] == legacy_nodes:
+        expected_servers = legacy_servers
+    elif config["nodes"] == current_nodes:
+        expected_servers = current_servers
+    else:
         raise ValueError("unknown node profile")
     for node in config["nodes"].values():
         port = node.get("port")
         if type(port) is not int or not 1024 <= port <= 65535 or port == node.get("ssh_port"):
             raise ValueError("invalid or conflicting service port")
     servers = json.loads(contents["servers.json"]).get("servers")
-    if servers != ["http://host.noblehost.cc:%d" % config["nodes"]["noble"]["port"],
-                   "http://5.175.222.202:%d" % config["nodes"]["noble02"]["port"],
-                   "http://sg-sgp05.altare.global:%d" % config["nodes"]["altara01"]["port"]]:
+    if servers != expected_servers:
         raise ValueError("discovery endpoints do not match the node profiles")
     return config
+
+
+def package_files(manifest):
+    files = manifest.get("files")
+    if not isinstance(files, dict) or frozenset(files) not in SUPPORTED_FILE_SETS:
+        raise ValueError("release file allowlist mismatch")
+    return files
 
 
 def validate_package(manifest, contents):
@@ -85,10 +112,11 @@ def validate_package(manifest, contents):
             or not REVISION.fullmatch(str(manifest.get("revision", "")))
             or type(manifest.get("sequence")) is not int or manifest["sequence"] < 1):
         raise ValueError("invalid release identity")
-    if set(manifest.get("files", {})) != set(FILES) or set(contents) != set(FILES):
+    files = package_files(manifest)
+    if set(contents) != set(files):
         raise ValueError("release file allowlist mismatch")
     total = 0
-    for name in FILES:
+    for name in files:
         body = contents[name]
         entry = manifest["files"][name]
         total += len(body)
@@ -139,7 +167,7 @@ def stage_archive(root, archive):
                 if prefix != path.parts[0]:
                     raise ValueError("release archive has multiple roots")
                 name = "/".join(path.parts[1:])
-                if name not in FILES and name != "release.json":
+                if name not in LEGACY_FILES + PANEL_FILES and name != "release.json":
                     raise ValueError("unexpected release file: " + name)
                 total += entry.file_size
                 if entry.file_size > MAX_CONTENT or total > MAX_CONTENT:
@@ -198,7 +226,7 @@ def project(root, revision):
     """Project public files for panel startup; runtime always uses immutable files."""
     root = Path(root)
     source = release_dir(root, revision)
-    for name in FILES:
+    for name in package_files(manifest_at(root, revision)):
         destination = root / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_name(destination.name + ".release-tmp")

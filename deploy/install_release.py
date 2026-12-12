@@ -11,7 +11,7 @@ import release
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", default="/opt/ifz-lobby")
-    parser.add_argument("--node", required=True, choices=("noble", "noble02", "altara01"))
+    parser.add_argument("--node", required=True, choices=("noble", "de3", "sgp01"))
     options = parser.parse_args()
     root = Path(options.root).resolve()
     root.mkdir(parents=True, exist_ok=True)
