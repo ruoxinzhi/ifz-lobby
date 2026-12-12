@@ -8,7 +8,7 @@ import sys
 def main():
     root = Path(__file__).resolve().parents[1]
     names = ["test_release.py", "test_supervisor_lock.py", "test_lobby.py", "test_admin.py",
-             "test_telemetry.py", "test_keepalive.py", "test_update_boot.py"]
+             "test_telemetry.py", "test_panel_node.py", "test_keepalive.py", "test_update_boot.py"]
     env = dict(os.environ, PYTHONUTF8="1", IFZ_AUTO_HANDOFF="0", IFZ_AUTOUPDATE_SECS="0",
                IFZ_RELEASE_CHECK_SECS="0")
     failures = []

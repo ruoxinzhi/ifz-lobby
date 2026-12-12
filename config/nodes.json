@@ -15,6 +15,7 @@
   "nodes": {
     "noble": {"port": 30811},
     "de3": {"port": 28068},
-    "sgp01": {"port": 26475, "ssh_port": 25380}
+    "sgp01": {"port": 26475, "ssh_port": 25380},
+    "panel01": {"port": 31037}
   }
 }
