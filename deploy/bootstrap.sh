@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-task_node="${1:?Specify noble, de3 or sgp01}"
+task_node="${1:?Specify noble, noble02 or altara01}"
 task_root="${2:-/opt/ifz-lobby}"
 mkdir -p "$task_root/deploy"
 cd "$task_root"

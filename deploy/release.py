@@ -19,7 +19,7 @@ LEGACY_FILES = (
     "deploy/profile-hook.sh", "tools/admin.html",
 )
 PANEL_FILES = ("panel_start.py", "deploy/panel_start.py")
-FILES = LEGACY_FILES
+FILES = LEGACY_FILES + PANEL_FILES
 SUPPORTED_FILE_SETS = (frozenset(LEGACY_FILES), frozenset(LEGACY_FILES + PANEL_FILES))
 REVISION = re.compile(r"^[0-9a-f]{40}$")
 REPOSITORY = "ruoxinzhi/ifz-lobby"

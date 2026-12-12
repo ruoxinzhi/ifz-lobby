@@ -84,7 +84,7 @@ SERVERS_FILE = os.environ.get(
     "IFZ_SERVERS_FILE", os.path.join(os.path.dirname(DATA) or ".", "servers.json"))
 DEFAULT_SERVERS = [
     "http://host.noblehost.cc:30811",
-    "http://de3.nodaroo.fun:28068",
+    "http://5.175.222.202:31037",
     "http://sg-sgp05.altare.global:26475",
 ]
 # 条数和长度都限死：玩家端会照单全收，一份被塞了垃圾的列表不该拖慢启动。

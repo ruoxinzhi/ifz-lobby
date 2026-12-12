@@ -14,7 +14,7 @@
   },
   "nodes": {
     "noble": {"port": 30811},
-    "de3": {"port": 28068},
-    "sgp01": {"port": 26475, "ssh_port": 25380}
+    "noble02": {"port": 31037},
+    "altara01": {"port": 26475, "ssh_port": 25380}
   }
 }

@@ -26,16 +26,14 @@ class ReleaseTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_release_file_allowlist_stays_compatible_with_pre_panel_deployments(self):
-        self.assertEqual(set(release.FILES), {
+    def legacy_publication(self):
+        names = (
             "main.py", "lobby_server.py", "servers.json", "requirements.txt", "config/nodes.json",
             "deploy/bootstrap.py", "deploy/runner.py", "deploy/release.py", "deploy/supervisor.py",
             "deploy/start.sh", "deploy/bootstrap.sh", "deploy/install.sh", "deploy/update.sh",
             "deploy/ifz-lobby.service", "deploy/install_release.py", "deploy/build_release.py",
             "deploy/profile-hook.sh", "tools/admin.html",
-        })
-
-    def test_pre_panel_release_configuration_remains_accepted_for_bridge_release(self):
+        )
         legacy_nodes = {
             "noble": {"port": 30811},
             "de3": {"port": 28068},
@@ -43,7 +41,7 @@ class ReleaseTest(unittest.TestCase):
         }
         config = json.loads(self.files["config/nodes.json"])
         config["nodes"] = legacy_nodes
-        contents = dict(self.files)
+        contents = {name: self.files[name] for name in names}
         contents["config/nodes.json"] = json.dumps(config).encode()
         servers = json.loads(contents["servers.json"])
         servers["servers"] = ["http://host.noblehost.cc:30811",
@@ -51,9 +49,21 @@ class ReleaseTest(unittest.TestCase):
                                "http://sg-sgp05.altare.global:26475"]
         contents["servers.json"] = json.dumps(servers).encode()
 
-        accepted = release.validate_configuration(contents)
+        manifest = copy.deepcopy(self.manifest)
+        manifest["files"] = {name: {"bytes": len(body),
+                                    "sha256": hashlib.sha256(body).hexdigest()}
+                             for name, body in contents.items()}
+        return manifest, contents
 
-        self.assertEqual(accepted["nodes"], legacy_nodes)
+    def test_pre_panel_release_still_stages_and_projects_without_panel_files(self):
+        manifest, contents = self.legacy_publication()
+
+        release.stage_archive(self.root, self.archive(manifest, contents))
+        release.initialize(self.root, "noble", "a" * 40)
+
+        self.assertEqual(release.load_state(self.root)["current"], "a" * 40)
+        self.assertEqual((self.root / "servers.json").read_bytes(), contents["servers.json"])
+        self.assertFalse((self.root / "panel_start.py").exists())
 
     def archive(self, manifest=None, contents=None):
         result = io.BytesIO()
@@ -82,7 +92,8 @@ class ReleaseTest(unittest.TestCase):
         return manifest, contents
 
     def test_bridge_can_stage_and_activate_the_following_panel_publication(self):
-        release.stage_archive(self.root, self.archive())
+        legacy_manifest, legacy_contents = self.legacy_publication()
+        release.stage_archive(self.root, self.archive(legacy_manifest, legacy_contents))
         release.initialize(self.root, "noble", "a" * 40)
         (self.root / "rooms.json").write_bytes(b"preserved live rooms")
         manifest, contents = self.panel_publication()
@@ -108,7 +119,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertFalse(release.release_dir(self.root, "b" * 40).exists())
 
     def test_panel_publication_can_roll_back_to_a_verified_pre_panel_bundle(self):
-        release.stage_archive(self.root, self.archive())
+        legacy_manifest, legacy_contents = self.legacy_publication()
+        release.stage_archive(self.root, self.archive(legacy_manifest, legacy_contents))
         release.initialize(self.root, "noble", "a" * 40)
         manifest, contents = self.panel_publication()
         release.stage_archive(self.root, self.archive(manifest, contents))
@@ -117,7 +129,7 @@ class ReleaseTest(unittest.TestCase):
         release.reject(self.root, "b" * 40, "candidate failed")
 
         self.assertEqual(release.load_state(self.root)["current"], "a" * 40)
-        self.assertEqual((self.root / "servers.json").read_bytes(), self.files["servers.json"])
+        self.assertEqual((self.root / "servers.json").read_bytes(), legacy_contents["servers.json"])
         self.assertFalse((self.root / "panel_start.py").exists())
 
     def test_verified_bundle_stages_without_touching_running_files_or_data(self):
@@ -160,7 +172,7 @@ class ReleaseTest(unittest.TestCase):
     def test_node_configuration_is_validated_before_switching(self):
         contents = dict(self.files)
         config = json.loads(contents["config/nodes.json"])
-        config["nodes"]["sgp01"]["port"] = 25380
+        config["nodes"]["altara01"]["port"] = 25380
         contents["config/nodes.json"] = json.dumps(config).encode()
         manifest = copy.deepcopy(self.manifest)
         manifest["files"]["config/nodes.json"] = {
@@ -170,15 +182,23 @@ class ReleaseTest(unittest.TestCase):
             release.stage_archive(self.root, self.archive(manifest, contents))
 
     def test_bridge_release_keeps_legacy_altara_identity_runnable(self):
-        config = json.loads(self.files["config/nodes.json"])
+        _manifest, contents = self.legacy_publication()
+        config = json.loads(contents["config/nodes.json"])
         self.assertEqual(canonical_node("sgp01", config), "sgp01")
         self.assertEqual(canonical_node("de3", config), "de3")
         with self.assertRaises(ValueError):
             canonical_node("altara01", config)
 
+    def test_retired_altara_identity_maps_to_the_current_profile(self):
+        config = json.loads(self.files["config/nodes.json"])
+        self.assertEqual(canonical_node("sgp01", config), "altara01")
+        self.assertEqual(canonical_node("altara01", config), "altara01")
+        with self.assertRaises(ValueError):
+            canonical_node("de3", config)
+
     def test_accept_and_reject_preserve_the_last_good_release_and_live_data(self):
         release.stage_archive(self.root, self.archive())
-        release.initialize(self.root, "sgp01", "a" * 40)
+        release.initialize(self.root, "altara01", "a" * 40)
         (self.root / "rooms.json").write_bytes(b"live rooms")
         (self.root / "admin.token").write_bytes(b"private token")
         changed = copy.deepcopy(self.manifest)
