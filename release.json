@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "repository": "ruoxinzhi/ifz-lobby",
+  "revision": "001d2dd47bf7f943c2e176ce4d21bbc72a527d18",
+  "sequence": 7,
+  "files": {
+    "main.py": {
+      "bytes": 598,
+      "sha256": "b2f4e0898e22a775c1f3433b9c6e6d6935ce7627fda3ef5cf1b52321ce05f327"
+    },
+    "lobby_server.py": {
+      "bytes": 75624,
+      "sha256": "c8e80cb9b2698aac36a7741ff69a1f89c864874a1cae8a0eb897e0d34ffa09af"
+    },
+    "servers.json": {
+      "bytes": 428,
+      "sha256": "c2c29d61dd712e4b1f4e71f9a1958392c847d50890c77e1b8c06edd9adeb3c84"
+    },
+    "requirements.txt": {
+      "bytes": 161,
+      "sha256": "5af23a32b847cd794e2885f9d26d31799ba3758e742a35a171a0da6b9989756c"
+    },
+    "config/nodes.json": {
+      "bytes": 423,
+      "sha256": "fdfb11838b7b4016c77764a47fba8a720b530aad00f0f9ed704c9fa47a78920e"
+    },
+    "deploy/bootstrap.py": {
+      "bytes": 4278,
+      "sha256": "6cd8c8322505fb47603d190a777a1562bee1539e8ef7c4a9bd65b2e27ae48852"
+    },
+    "deploy/runner.py": {
+      "bytes": 5702,
+      "sha256": "7096e49fa1f3e1c7409982f29de5ab1a50b97f6256c54304723929a2b0d73b02"
+    },
+    "deploy/release.py": {
+      "bytes": 14563,
+      "sha256": "cc1e2dd3ad890d8b270f378d3c547f2b6eaee9c0b80337be01486d69c4bd1b34"
+    },
+    "deploy/supervisor.py": {
+      "bytes": 18521,
+      "sha256": "85b606a327346fc62b930214978527944d7a5fdaeafa8c582efcd26b139fdbc9"
+    },
+    "deploy/start.sh": {
+      "bytes": 202,
+      "sha256": "1612201ff895b6ae598b409d4f937756ef0fa99d8a36fd37fcf54e6909b45a2b"
+    },
+    "deploy/bootstrap.sh": {
+      "bytes": 748,
+      "sha256": "ae13135fa3e6714d06c253181a5906188d93bbfa070023e8abe435a8cca1d175"
+    },
+    "deploy/install.sh": {
+      "bytes": 112,
+      "sha256": "c72097953b967f024e3c476c5dd53c3a3fcbadb27162c22e1a6977abc83cddac"
+    },
+    "deploy/update.sh": {
+      "bytes": 458,
+      "sha256": "6162c99e4f2a87061d822b048db43ddcf687140a098f8822c9ba703b66d84e47"
+    },
+    "deploy/ifz-lobby.service": {
+      "bytes": 579,
+      "sha256": "7c62e519eb85c0c9b9c693cb61087489f7b45a95ec99b41e43484fabcbd7c5c4"
+    },
+    "deploy/install_release.py": {
+      "bytes": 1122,
+      "sha256": "6c15c773b40dd86a31af401a587ab24bd08d9d8f8bfe8ce09a72c1db2fa90e1b"
+    },
+    "deploy/build_release.py": {
+      "bytes": 1312,
+      "sha256": "2d56c53b92d794144da98b55cafe44094290396ac08a465a250c674ae12d5a07"
+    },
+    "deploy/profile-hook.sh": {
+      "bytes": 119,
+      "sha256": "8718035d5a00e8e8a0c94c29364c1fdc4c8a08e0d7257d889da7ae05ad08e160"
+    },
+    "tools/admin.html": {
+      "bytes": 20453,
+      "sha256": "79b7204f629417fb162286be9979e8f1a7a7c63f9224344bde3414ecb0e22ce2"
+    },
+    "panel_start.py": {
+      "bytes": 1638,
+      "sha256": "113bde948a955dbc578bb76a17769ff75c2d056e1f719850f0ef360d63817fff"
+    },
+    "deploy/panel_start.py": {
+      "bytes": 3095,
+      "sha256": "9377481d70033ce0a148a226d804d02744a05ec6ca0a740e6e19f244b2aec26e"
+    }
+  }
+}

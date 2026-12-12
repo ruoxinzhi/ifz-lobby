@@ -1,0 +1,141 @@
+"""Run the local health guardian and request idle, verified release switches."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release
+
+_stopping = False
+LEGACY_NODE_IDS = {"sgp01": "altara01"}
+
+
+def log(root, message):
+    text = time.strftime("%Y-%m-%d %H:%M:%S ") + message
+    print("[release] " + text, flush=True)
+    path = root / "update.log"
+    if path.exists() and path.stat().st_size > 2 * 1024 * 1024:
+        os.replace(path, path.with_suffix(".log.1"))
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(text + "\n")
+
+
+def health(port):
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/health" % port, timeout=2) as response:
+            result = json.load(response)
+        return result if result.get("ok") is True else None
+    except (OSError, ValueError):
+        return None
+
+
+def idle(result):
+    return bool(result and result.get("rooms") == 0 and result.get("relay_rooms") == 0
+                and result.get("pairs") == 0)
+
+
+def canonical_node(node, config):
+    current = LEGACY_NODE_IDS.get(node)
+    if current in config.get("nodes", {}):
+        node = current
+    if node not in config.get("nodes", {}):
+        raise ValueError("release has no configuration for this node")
+    return node
+
+
+def _signal(signum, frame):
+    global _stopping
+    _stopping = True
+
+
+def run():
+    root = Path(os.environ["IFZ_INSTALL_ROOT"]).resolve()
+    revision = os.environ["IFZ_RELEASE_REVISION"]
+    directory = release.release_dir(root, revision)
+    config = json.loads((directory / "config/nodes.json").read_text(encoding="utf-8"))
+    node = canonical_node(json.loads((root / ".node.json").read_text(encoding="utf-8"))["node"],
+                          config)
+    common = config["common"]
+    port = int(os.environ.get("IFZ_TEST_PORT") or config["nodes"][node]["port"])
+    interval = int(os.environ.get("IFZ_RELEASE_CHECK_SECS", str(common["check_seconds"])))
+    env = dict(os.environ, IFZ_MANAGED_RUNTIME="1", IFZ_LOBBY_PORT=str(port),
+               IFZ_AUTOUPDATE_SECS="0", IFZ_SUPERVISOR_VERSION="2",
+               IFZ_DEPLOYMENT_REVISION=revision, IFZ_NODE_ID=node,
+               IFZ_LOBBY_DATA=str(root / "rooms.json"),
+               IFZ_TELEMETRY_DIR=str(root / "telemetry"),
+               IFZ_SERVERS_FILE=str(directory / "servers.json"),
+               IFZ_RELAY_SEATS=str(common["relay_seats"]),
+               IFZ_LOBBY_MAX=str(common["max_rooms"]),
+               IFZ_LOBBY_MAX_PER_IP=str(common["max_rooms_per_ip"]),
+               IFZ_NOFILE=str(common["nofile"]),
+               IFZ_HEALTH_SECS=str(common["health_seconds"]),
+               IFZ_MAX_RSS_MB=str(common["max_rss_mb"]))
+    signal.signal(signal.SIGTERM, _signal)
+    signal.signal(signal.SIGINT, _signal)
+    proc = subprocess.Popen([sys.executable, "-u", "-B", str(directory / "deploy/supervisor.py")],
+                            cwd=root, env=env)
+    ready = False
+    deadline = time.monotonic() + common["startup_seconds"]
+    next_check = time.monotonic() + 3
+    next_beat = 0
+    candidate = None
+    failures = 0
+    try:
+        while not _stopping:
+            if proc.poll() is not None:
+                return proc.returncode or 1
+            now = time.monotonic()
+            if not ready:
+                result = health(port)
+                if result and result.get("revision") == revision:
+                    release.atomic_json(root / ".deploy/ready.json",
+                                        {"revision": revision, "pid": os.getpid()})
+                    ready = True
+                    log(root, "ready revision=%s node=%s check=%ss" % (revision[:12], node, interval))
+                elif now >= deadline:
+                    log(root, "candidate failed health verification")
+                    return 1
+                time.sleep(0.25)
+                continue
+            if now >= next_beat:
+                release.atomic_json(root / ".deploy/runtime.json",
+                                    {"revision": revision, "node": node, "pid": os.getpid(),
+                                     "supervisor_pid": proc.pid, "check_seconds": interval,
+                                     "candidate": candidate["revision"] if candidate else None,
+                                     "checked_at": time.time()})
+                next_beat = now + 15
+            if interval > 0 and now >= next_check and release.load_state(root)["current"] == revision:
+                next_check = now + interval
+                try:
+                    latest = release.fetch_latest(root)
+                    if latest:
+                        candidate = latest
+                        log(root, "staged revision=" + latest["revision"][:12])
+                    failures = 0
+                except Exception as exc:
+                    failures += 1
+                    next_check = now + min(900, interval * (2 ** min(failures - 1, 3)))
+                    log(root, "update check failed (%s); keeping current release" % type(exc).__name__)
+            if candidate and idle(health(port)):
+                release.request_switch(root, candidate["revision"])
+                log(root, "idle switch requested " + candidate["revision"][:12])
+                return 75
+            time.sleep(0.5)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run())

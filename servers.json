@@ -1,0 +1,9 @@
+{
+  "_comment": "客户端从 GET /api/servers 获取大厅列表。维护节点时同步修改 servers.json 与 config/nodes.json，经 CI 校验并发布；无需重新编译客户端。运行中节点空闲后自动更新，随后可用 /api/servers 验证。",
+  "_updated": "2026-12-12",
+  "servers": [
+    "http://host.noblehost.cc:30811",
+    "http://5.175.222.202:31037",
+    "http://sg-sgp05.altare.global:26475"
+  ]
+}
