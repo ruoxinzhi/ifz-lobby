@@ -58,16 +58,20 @@ def run(root):
             revision = state.get("pending") or state["current"]
             candidate = bool(state.get("pending"))
             directory = release.release_dir(root, revision)
-            env = dict(os.environ, IFZ_INSTALL_ROOT=str(root), IFZ_RELEASE_REVISION=revision)
+            release_config = json.loads(
+                (directory / "config/nodes.json").read_text(encoding="utf-8"))
+            startup_seconds = release_config["common"]["startup_seconds"]
             ready = control / "ready.json"
             if ready.exists():
                 ready.unlink()
             started = time.monotonic()
+            deadline = started + startup_seconds
+            env = dict(os.environ, IFZ_INSTALL_ROOT=str(root), IFZ_RELEASE_REVISION=revision,
+                       IFZ_RELEASE_STARTUP_DEADLINE=str(deadline))
             log("starting %s%s" % (revision[:12], " candidate" if candidate else ""))
             proc = subprocess.Popen([sys.executable, "-u", "-B", str(directory / "deploy/runner.py")],
                                     cwd=root, env=env, start_new_session=os.name == "posix")
             accepted = False
-            deadline = started + 40
             try:
                 while proc.poll() is None and not _stopping:
                     if not accepted:
@@ -87,7 +91,7 @@ def run(root):
                             backoff = 2
                             log("healthy release " + revision[:12])
                         elif time.monotonic() >= deadline:
-                            log("release did not become healthy within 40 seconds")
+                            log("release did not become healthy within %s seconds" % startup_seconds)
                             stop_process(proc)
                             break
                     time.sleep(0.25)

@@ -24,9 +24,9 @@ def log(root, message):
         handle.write(text + "\n")
 
 
-def health(port):
+def health(port, timeout=2.0):
     try:
-        with urllib.request.urlopen("http://127.0.0.1:%d/health" % port, timeout=2) as response:
+        with urllib.request.urlopen("http://127.0.0.1:%d/health" % port, timeout=timeout) as response:
             result = json.load(response)
         return result if result.get("ok") is True else None
     except (OSError, ValueError):
@@ -60,6 +60,8 @@ def run():
     common = config["common"]
     port = int(os.environ.get("IFZ_TEST_PORT") or profile["port"])
     interval = int(os.environ.get("IFZ_RELEASE_CHECK_SECS", str(common["check_seconds"])))
+    startup_deadline = float(os.environ.get("IFZ_RELEASE_STARTUP_DEADLINE",
+                                           str(time.monotonic() + common["startup_seconds"])))
     env = dict(os.environ, IFZ_MANAGED_RUNTIME="1", IFZ_LOBBY_PORT=str(port),
                IFZ_AUTOUPDATE_SECS="0", IFZ_SUPERVISOR_VERSION="2",
                IFZ_DEPLOYMENT_REVISION=revision, IFZ_NODE_ID=node,
@@ -77,7 +79,7 @@ def run():
     proc = subprocess.Popen([sys.executable, "-u", "-B", str(directory / "deploy/supervisor.py")],
                             cwd=root, env=env)
     ready = False
-    deadline = time.monotonic() + common["startup_seconds"]
+    deadline = startup_deadline
     next_check = time.monotonic() + 3
     next_beat = 0
     candidate = None
@@ -88,15 +90,19 @@ def run():
                 return proc.returncode or 1
             now = time.monotonic()
             if not ready:
-                result = health(port)
+                remaining = deadline - now
+                if remaining <= 0:
+                    log(root, "candidate failed health verification")
+                    return 1
+                result = health(port, timeout=min(2.0, remaining))
+                if time.monotonic() >= deadline:
+                    log(root, "candidate failed health verification")
+                    return 1
                 if result and result.get("revision") == revision:
                     release.atomic_json(root / ".deploy/ready.json",
                                         {"revision": revision, "pid": os.getpid()})
                     ready = True
                     log(root, "ready revision=%s node=%s check=%ss" % (revision[:12], node, interval))
-                elif now >= deadline:
-                    log(root, "candidate failed health verification")
-                    return 1
                 time.sleep(0.25)
                 continue
             if now >= next_beat:

@@ -19,6 +19,8 @@
   - token 是 32 位随机 hex，只有持有者能保活/注销，防止别人踢掉房间。
   - TTL 过期自动清理；房间数、单 IP 房间数、房间名长度都有限制。
 """
+import hashlib
+import hmac
 import io
 import ipaddress
 import json
@@ -776,24 +778,84 @@ def _tel_store(session, body):
     return len(line)
 
 
+def _tel_compare_delete(day, files):
+    """Compare the whole batch before deleting; report confirmed effects on I/O failure."""
+    try:
+        parsed_day = time.strptime(day, "%Y-%m-%d")
+        if time.strftime("%Y-%m-%d", parsed_day) != day:
+            return {"ok": False, "reason": "bad_args", "deleted": []}
+    except (TypeError, ValueError):
+        return {"ok": False, "reason": "bad_args", "deleted": []}
+    if not isinstance(files, list) or not files or len(files) > TELEMETRY_MAX_SESSIONS_DAY:
+        return {"ok": False, "reason": "bad_args", "deleted": []}
+
+    entries, seen = [], set()
+    for entry in files:
+        if not isinstance(entry, dict):
+            return {"ok": False, "reason": "bad_args", "deleted": []}
+        session, expected_sha256 = entry.get("session"), entry.get("sha256")
+        if (_tel_safe_session(session) is None or session in seen
+                or not isinstance(expected_sha256, str) or len(expected_sha256) != 64
+                or any(char not in "0123456789abcdef" for char in expected_sha256)):
+            return {"ok": False, "reason": "bad_args", "deleted": []}
+        seen.add(session)
+        entries.append((session, expected_sha256,
+                        os.path.join(TELEMETRY_DIR, day, session + ".jsonl")))
+
+    with _tel_lock:
+        changed, missing = [], []
+        try:
+            for session, expected_sha256, path in entries:
+                try:
+                    with open(path, "rb") as source:
+                        hasher = hashlib.sha256()
+                        for chunk in iter(lambda: source.read(65536), b""):
+                            hasher.update(chunk)
+                        digest = hasher.hexdigest()
+                except FileNotFoundError:
+                    missing.append(session)
+                    continue
+                if not hmac.compare_digest(digest, expected_sha256):
+                    changed.append(session)
+        except OSError:
+            return {"ok": False, "reason": "unavailable", "deleted": []}
+        if changed or missing:
+            return {"ok": False, "reason": "changed" if changed else "missing",
+                    "changed": changed, "missing": missing, "deleted": []}
+        deleted = []
+        for index, (session, _digest, path) in enumerate(entries):
+            try:
+                os.remove(path)
+            except OSError as exc:
+                missing = [session] if isinstance(exc, FileNotFoundError) else []
+                reason = "partial" if deleted else ("missing" if missing else "unavailable")
+                return {"ok": False, "reason": reason, "deleted": deleted,
+                        "failed": [session], "missing": missing,
+                        "pending": [item[0] for item in entries[index + 1:]]}
+            deleted.append(session)
+            _tel_cache["at"] = 0.0
+        return {"ok": True, "deleted": deleted}
+
+
 def _tel_prune():
     """按天清理。只在写盘时顺带做一次，不单独开线程。"""
     try:
-        if not os.path.isdir(TELEMETRY_DIR):
-            return
-        cutoff = _tel_day(TELEMETRY_KEEP_DAYS)
-        for name in os.listdir(TELEMETRY_DIR):
-            full = os.path.join(TELEMETRY_DIR, name)
-            if os.path.isdir(full) and name < cutoff:
-                for f in os.listdir(full):
+        with _tel_lock:
+            if not os.path.isdir(TELEMETRY_DIR):
+                return
+            cutoff = _tel_day(TELEMETRY_KEEP_DAYS)
+            for name in os.listdir(TELEMETRY_DIR):
+                full = os.path.join(TELEMETRY_DIR, name)
+                if os.path.isdir(full) and name < cutoff:
+                    for f in os.listdir(full):
+                        try:
+                            os.remove(os.path.join(full, f))
+                        except OSError:
+                            pass
                     try:
-                        os.remove(os.path.join(full, f))
+                        os.rmdir(full)
                     except OSError:
                         pass
-                try:
-                    os.rmdir(full)
-                except OSError:
-                    pass
     except Exception:
         pass
 
@@ -1106,12 +1168,16 @@ def _save_locked():
     """原子写盘；写失败只记日志，不影响内存中的大厅。"""
     tmp = DATA + ".tmp"
     try:
-        os.makedirs(os.path.dirname(DATA), exist_ok=True)
+        parent = os.path.dirname(DATA)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"version": 1, "rooms": _rooms}, f, ensure_ascii=False, indent=1)
         os.replace(tmp, DATA)
+        return True
     except Exception as e:
         print("save failed:", e, flush=True)
+        return False
 
 
 def _load():
@@ -1416,6 +1482,32 @@ class Handler(BaseHTTPRequestHandler):
         _tel_prune()
         return self._send({"ok": True, "stored": len(events)})
 
+    def _admin_telemetry_clean(self):
+        """Compare and delete an authenticated batch under the telemetry lock."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 512 * 1024:
+            return self._send({"ok": False, "error": "bad body size"}, 413 if length > 0 else 400)
+        raw = self.rfile.read(length)
+        if not _admin_ok(self.headers, {}):
+            return self._send({"ok": False, "error": "unauthorized"}, 401)
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return self._send({"ok": False, "error": "bad json"}, 400)
+        if not isinstance(body, dict):
+            return self._send({"ok": False, "error": "bad args"}, 400)
+        result = _tel_compare_delete(body.get("date"), body.get("files"))
+        if result["ok"]:
+            return self._send(result)
+        reason = result["reason"]
+        if reason in ("changed", "missing"):
+            return self._send(result, 409 if reason == "changed" else 404)
+        result["error"] = "storage unavailable" if reason in ("unavailable", "partial") else "bad args"
+        return self._send(result, 500 if reason in ("unavailable", "partial") else 400)
+
     def _body(self):
         try:
             n = int(self.headers.get("Content-Length", "0"))
@@ -1587,6 +1679,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/telemetry":
             return self._telemetry()
 
+        if path == "/admin/api/telemetry/clean":
+            return self._admin_telemetry_clean()
+
         body = self._body()
 
         if path == "/api/room":
@@ -1647,6 +1742,8 @@ class Handler(BaseHTTPRequestHandler):
                     r["players"] = body["players"]
                 if isinstance(body.get("city"), str):
                     r["city"] = _clean_name(body["city"])[:24]
+                if not _save_locked():
+                    return self._send({"ok": False, "error": "room state unavailable"}, 500)
             return self._send({"ok": True, "code": code})
 
         return self._send({"ok": False, "error": "not found"}, 404)

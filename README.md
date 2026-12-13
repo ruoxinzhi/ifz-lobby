@@ -130,8 +130,11 @@ DELETE  /api/room/<code>?token=...        注销房间
 CONNECT /relay?room=<code>&role=host      预留客人通道
 CONNECT /relay?room=<code>&role=guest     连接中转
 POST    /api/telemetry                   接收遥测
+POST    /admin/api/telemetry/clean       按备份 SHA-256 原子核对并删除单日会话批次
 GET     /admin                          管理面板
 ```
 
 管理 API 需要 `X-Admin-Token`。每个中转客人使用一对 TCP 连接，房主在每台节点
-预留 7 个座位。服务器转发游戏字节，不运行游戏模拟或保存游戏存档。
+预留 7 个座位。遥测清理接口要求 `date` 和 `files: [{session, sha256}]`；
+只有当该日所有文件都仍逐字节匹配备份时才会一起删除。任一文件变化或缺失，整批均不删除。
+服务器转发游戏字节，不运行游戏模拟或保存游戏存档。

@@ -13,7 +13,9 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from deploy import bootstrap
 from deploy import release
+from deploy import runner
 from deploy.runner import canonical_node, idle
 
 
@@ -275,6 +277,161 @@ class ReleaseTest(unittest.TestCase):
                        {"rooms": 0, "relay_rooms": 1, "pairs": 0},
                        {"rooms": 0, "relay_rooms": 1, "pairs": 1}, None, {}):
             self.assertFalse(idle(active))
+
+    def test_bootstrap_uses_validated_candidate_startup_grace(self):
+        config = json.loads(self.files["config/nodes.json"])
+        config["common"]["startup_seconds"] = 60
+        self.files["config/nodes.json"] = json.dumps(config).encode()
+        release.validate_configuration(self.files)
+        directory = release.release_dir(self.root, "b" * 40)
+        (directory / "config").mkdir(parents=True)
+        (directory / "config/nodes.json").write_bytes(self.files["config/nodes.json"])
+        (self.root / ".node.json").write_text('{"node":"noble"}', encoding="utf-8")
+        state = {"pending": "b" * 40, "current": "a" * 40}
+        clock, killed_at, rejected = [0.0], [], []
+
+        class Process:
+            pid = 1234
+            returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                killed_at.append(clock[0])
+                self.returncode = -15
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def kill(self):
+                self.returncode = -9
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        def reject(*args):
+            rejected.append(args)
+            bootstrap._stopping = True
+
+        previous_stopping = bootstrap._stopping
+        try:
+            bootstrap._stopping = False
+            with mock.patch.object(bootstrap.time, "monotonic", side_effect=lambda: clock[0]), \
+                 mock.patch.object(bootstrap.time, "sleep", side_effect=sleep), \
+                 mock.patch.object(bootstrap.subprocess, "Popen", return_value=Process()), \
+                 mock.patch.object(bootstrap.signal, "signal"), \
+                 mock.patch.object(bootstrap.release, "load_state", return_value=state), \
+                 mock.patch.object(bootstrap.release, "reject", side_effect=reject):
+                bootstrap.run(self.root)
+        finally:
+            bootstrap._stopping = previous_stopping
+        self.assertEqual(killed_at, [60.0])
+        self.assertEqual(len(rejected), 1)
+
+    def test_bootstrap_shares_deadline_and_accepts_ready_just_before_it(self):
+        config = json.loads(self.files["config/nodes.json"])
+        config["common"]["startup_seconds"] = 60
+        directory = release.release_dir(self.root, "b" * 40)
+        (directory / "config").mkdir(parents=True)
+        (directory / "config/nodes.json").write_text(json.dumps(config), encoding="utf-8")
+        state = {"pending": "b" * 40, "current": "a" * 40}
+        clock, launched, accepted, rejected = [0.0], [], [], []
+
+        class Process:
+            pid = 1234
+            returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = -15
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        def launch(*args, **kwargs):
+            launched.append(kwargs["env"])
+            clock[0] += 1.0
+            return Process()
+
+        def sleep(seconds):
+            clock[0] += seconds
+            if clock[0] >= 59.75:
+                ready = self.root / ".deploy/ready.json"
+                ready.write_text(json.dumps({"revision": "b" * 40, "pid": 1234}), encoding="utf-8")
+
+        def accept(*args):
+            accepted.append(args)
+            bootstrap._stopping = True
+
+        def reject(*args):
+            rejected.append(args)
+            bootstrap._stopping = True
+
+        previous_stopping = bootstrap._stopping
+        try:
+            bootstrap._stopping = False
+            with mock.patch.object(bootstrap.time, "monotonic", side_effect=lambda: clock[0]), \
+                 mock.patch.object(bootstrap.time, "sleep", side_effect=sleep), \
+                 mock.patch.object(bootstrap.subprocess, "Popen", side_effect=launch), \
+                 mock.patch.object(bootstrap.signal, "signal"), \
+                 mock.patch.object(bootstrap.release, "load_state", return_value=state), \
+                 mock.patch.object(bootstrap.release, "accept", side_effect=accept), \
+                 mock.patch.object(bootstrap.release, "reject", side_effect=reject):
+                bootstrap.run(self.root)
+        finally:
+            bootstrap._stopping = previous_stopping
+        self.assertEqual(float(launched[0].get("IFZ_RELEASE_STARTUP_DEADLINE", -1)), 60.0)
+        self.assertEqual(len(accepted), 1)
+        self.assertEqual(rejected, [])
+
+    def test_runner_does_not_accept_health_that_finishes_after_shared_deadline(self):
+        directory = release.release_dir(self.root, "b" * 40)
+        (directory / "config").mkdir(parents=True)
+        config = json.loads(self.files["config/nodes.json"])
+        config["common"]["startup_seconds"] = 60
+        (directory / "config/nodes.json").write_text(json.dumps(config), encoding="utf-8")
+        (self.root / ".node.json").write_text('{"node":"noble"}', encoding="utf-8")
+        clock, timeouts = [59.5], []
+
+        class Process:
+            pid = 4321
+            returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = -15
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        def delayed_health(_port, timeout=2):
+            timeouts.append(timeout)
+            clock[0] += 0.75
+            runner._stopping = True
+            return {"ok": True, "revision": "b" * 40}
+
+        previous_stopping = runner._stopping
+        try:
+            runner._stopping = False
+            with mock.patch.dict(runner.os.environ, {
+                    "IFZ_INSTALL_ROOT": str(self.root), "IFZ_RELEASE_REVISION": "b" * 40,
+                    "IFZ_RELEASE_STARTUP_DEADLINE": "60.0", "IFZ_RELEASE_CHECK_SECS": "0"}), \
+                 mock.patch.object(runner.time, "monotonic", side_effect=lambda: clock[0]), \
+                 mock.patch.object(runner.time, "sleep"), \
+                 mock.patch.object(runner.subprocess, "Popen", return_value=Process()), \
+                 mock.patch.object(runner.signal, "signal"), \
+                 mock.patch.object(runner, "health", side_effect=delayed_health):
+                result = runner.run()
+        finally:
+            runner._stopping = previous_stopping
+        self.assertEqual(result, 1)
+        self.assertFalse((self.root / ".deploy/ready.json").exists())
+        self.assertEqual(timeouts, [0.5])
 
 
 if __name__ == "__main__":
