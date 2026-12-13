@@ -686,6 +686,10 @@ def _raise_nofile():
         return -1
 
 
+def _relay_available(peer):
+    return peer is not None and peer.accepted and not peer.paired
+
+
 def _gauge():
     """现算的瞬时量：房间、中转房间、已配对客人、可用座位。"""
     with _lock:
@@ -694,7 +698,7 @@ def _gauge():
         relay_rooms = len(_relay_rooms)
         pairs = sum(len(st["pairs"]) for st in _relay_rooms.values())
         free = sum(1 for st in _relay_rooms.values()
-                   for h in st["hosts"] if h is None or not h.paired)
+                   for h in st["hosts"] if _relay_available(h))
     return rooms, relay_rooms, pairs, free
 
 
@@ -1284,8 +1288,8 @@ class RelayPeer:
         表现为「房主早关了，客人还能 200 连进去然后卡死」。所以每秒顺手用
         MSG_PEEK 看一眼：可读且读到 EOF 就是房主走了，立刻释放座位。
         """
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             if self.ready.wait(1.0):
                 return self.paired
             try:
@@ -1300,7 +1304,11 @@ class RelayPeer:
                 return False
             if not peek:
                 return False      # 对端关闭：别把座位留给一个已经不在的人
-        return self.paired
+        with _relay_lock:
+            if not self.paired:
+                self.accepted = False
+                return False
+        return self.ready.wait(5.0)
 
     def leave(self):
         self.close_quiet()
@@ -1652,8 +1660,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     hosts = sum(1 for h in st["hosts"] if h is not None)
                     guests = len(st["pairs"])
-                    free = sum(1 for h in st["hosts"]
-                               if h is not None and not h.paired)
+                    free = sum(1 for h in st["hosts"] if _relay_available(h))
             return self._send({"ok": True, "room": room, "hosts": hosts,
                                "guests": guests, "free": free,
                                "seats": MAX_RELAY_GUESTS})
@@ -1753,6 +1760,8 @@ class Handler(BaseHTTPRequestHandler):
                     r["players"] = body["players"]
                 if isinstance(body.get("city"), str):
                     r["city"] = _clean_name(body["city"])[:24]
+                if "relay" in body:
+                    r["relay"] = _clean_relay(body["relay"])
                 if not _save_locked():
                     return self._send({"ok": False, "error": "room state unavailable"}, 500)
             return self._send({"ok": True, "code": code})
@@ -1799,7 +1808,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_error(404, "room has no host")
                     return
                 for i, h in enumerate(st["hosts"]):
-                    if h is not None and h.accepted and not h.paired:
+                    if _relay_available(h):
                         host_peer, slot = h, i
                         break
                 if host_peer is None:
@@ -1825,7 +1834,9 @@ class Handler(BaseHTTPRequestHandler):
                 peer.accepted = True
             print("[relay] host slot %d ready in %s from %s"
                   % (slot, room, self.client_address[0]), flush=True)
-            if not peer.wait_pairing():
+            # A host opens all seats together. Stagger expiry so other seats stay dialable.
+            timeout = 300 - 60 * slot / max(1, MAX_RELAY_GUESTS - 1)
+            if not peer.wait_pairing(timeout):
                 peer.leave()
                 return
             _relay_pump(peer, peer.partner)

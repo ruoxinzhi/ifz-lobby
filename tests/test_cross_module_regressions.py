@@ -52,6 +52,24 @@ class CrossModuleRegressions(unittest.TestCase):
         except urllib.error.HTTPError as response:
             return response.code, json.load(response)
 
+    def test_relay_advertises_only_seats_ready_to_pair(self):
+        seat = mock.Mock(accepted=False, paired=False)
+        self.lobby._relay_rooms["ABC234"] = {"hosts": [seat, None], "pairs": []}
+        for accepted, paired, expected in [(False, False, 0), (True, False, 1), (True, True, 0)]:
+            seat.accepted, seat.paired = accepted, paired
+            self.assertEqual(self.request("/api/relay?room=ABC234")[1]["free"], expected)
+            self.assertEqual(self.lobby._gauge()[-1], expected)
+
+    def test_heartbeat_updates_relay_without_changing_the_room_code(self):
+        _, lease = self.request("/api/room", {"name": "changing", "port": 7779})
+        for relay in ("ABC234", None, ""):
+            heartbeat = {"token": lease["token"], "players": 2}
+            if relay is not None:
+                heartbeat["relay"] = relay
+            self.assertEqual(self.request("/api/room/" + lease["code"] + "/heartbeat", heartbeat)[0], 200)
+            room = self.request("/api/rooms")[1]["rooms"][0]
+            self.assertEqual((room["code"], room["relay"]), (lease["code"], "" if relay == "" else "ABC234"))
+
     def test_heartbeat_timestamp_is_saved_and_reloaded(self):
         status, lease = self.request("/api/room", {"name": "durable", "port": 7779})
         self.assertEqual(status, 200)
