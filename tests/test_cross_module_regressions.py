@@ -186,8 +186,18 @@ class CrossModuleRegressions(unittest.TestCase):
         self.assertFalse(path.exists())
 
     def test_relay_peer_enables_tcp_nodelay_and_stops_pump_on_send_failure(self):
+        def tcp_pair():
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            client.connect(listener.getsockname())
+            server, _ = listener.accept()
+            listener.close()
+            return server, client
+
         self.assertTrue(self.lobby.Handler.disable_nagle_algorithm)
-        left, right = socket.socketpair()
+        left, right = tcp_pair()
         try:
             peer = self.lobby.RelayPeer(left, ("127.0.0.1", 1), "host", "NODELAY")
             self.assertEqual(left.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 1)
@@ -204,8 +214,8 @@ class CrossModuleRegressions(unittest.TestCase):
             except OSError:
                 pass
 
-        src_a, src_b = socket.socketpair()
-        dst_a, dst_b = socket.socketpair()
+        src_a, src_b = tcp_pair()
+        dst_a, dst_b = tcp_pair()
         try:
             src_peer = self.lobby.RelayPeer(src_a, ("127.0.0.1", 1), "host", "PUMP")
             dst_peer = self.lobby.RelayPeer(dst_a, ("127.0.0.1", 2), "guest", "PUMP")
