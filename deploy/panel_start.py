@@ -10,7 +10,6 @@ import urllib.request
 
 REPOSITORY = "ruoxinzhi/ifz-lobby"
 RELEASE_ENGINE_URL = "https://raw.githubusercontent.com/%s/deploy/deploy/release.py" % REPOSITORY
-PANEL_NODE = "noble02"
 MAX_ENGINE_BYTES = 512 * 1024
 
 
@@ -52,21 +51,36 @@ def load_release(root):
 def ensure_installed(root):
     root = Path(root).resolve()
     state_path = root / ".deploy" / "state.json"
+    release = load_release(root)
     if state_path.is_file():
         try:
             node = json.loads((root / ".node.json").read_text(encoding="utf-8")).get("node")
-        except (OSError, ValueError, AttributeError) as exc:
+            state = release.load_state(root)
+            config = json.loads((release.release_dir(root, state["current"])
+                                 / "config/nodes.json").read_text(encoding="utf-8"))
+            if not isinstance(node, str):
+                raise ValueError("invalid saved node identity")
+            if config.get("common", {}).get("panel_node") is None:
+                # Older installations predate an explicit panel identity. Keep their
+                # saved identity after verifying it still resolves in that release.
+                release.node_profile(config, node)
+                panel_node = node
+            else:
+                panel_node = release.panel_node_identity(config)
+        except (OSError, ValueError, AttributeError, TypeError, KeyError) as exc:
             raise ValueError("existing deployment has no valid node identity") from exc
-        if node != PANEL_NODE:
+        if node != panel_node:
             raise ValueError("refusing to start a different node installation")
         return None
 
-    release = load_release(root)
     published_commit = release.published_commit()
     archive = release.download("https://codeload.github.com/%s/zip/%s" %
                                (REPOSITORY, published_commit))
     manifest = release.stage_archive(root, archive)
-    release.initialize(root, PANEL_NODE, manifest["revision"])
+    config = json.loads((release.release_dir(root, manifest["revision"])
+                         / "config/nodes.json").read_text(encoding="utf-8"))
+    panel_node = release.panel_node_identity(config)
+    release.initialize(root, panel_node, manifest["revision"])
     return manifest
 
 
@@ -75,7 +89,7 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     installed = ensure_installed(root)
     if installed:
-        print("[panel-start] installed noble02 revision=%s" % installed["revision"][:12], flush=True)
+        print("[panel-start] installed panel revision=%s" % installed["revision"][:12], flush=True)
     runpy.run_path(str(root / "deploy" / "bootstrap.py"), run_name="__main__")
     return 0
 

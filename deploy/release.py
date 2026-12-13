@@ -1,5 +1,6 @@
 """Validated, immutable application bundles. Live data is never part of a bundle."""
 import hashlib
+import ipaddress
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import shutil
 import tempfile
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 import zipfile
 
 LEGACY_FILES = (
@@ -26,6 +28,7 @@ REPOSITORY = "ruoxinzhi/ifz-lobby"
 CHANNEL = "deploy"
 MAX_ARCHIVE = 4 * 1024 * 1024
 MAX_CONTENT = 2 * 1024 * 1024
+NODE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
 def digest(body):
@@ -50,12 +53,106 @@ def release_dir(root, revision):
     return Path(root) / ".deploy" / "releases" / revision
 
 
+def node_profiles(config):
+    nodes = config.get("nodes")
+    common = config.get("common")
+    if not isinstance(nodes, dict) or not nodes or not isinstance(common, dict):
+        raise ValueError("invalid node profiles")
+    mapping = common.get("node_profiles")
+    if mapping is None:
+        mapping = {name: name for name in nodes}
+    if not isinstance(mapping, dict) or len(mapping) != len(nodes):
+        raise ValueError("invalid node identity map")
+    claimed = set()
+    for identity, profile in mapping.items():
+        if (not isinstance(identity, str) or not NODE_ID.fullmatch(identity)
+                or not isinstance(profile, str) or profile not in nodes or profile in claimed):
+            raise ValueError("invalid node identity map")
+        claimed.add(profile)
+    if claimed != set(nodes):
+        raise ValueError("node identity map does not cover every profile")
+    return mapping
+
+
+def node_profile(config, identity):
+    identity = canonical_node_identity(config, identity)
+    mapping = node_profiles(config)
+    profile = mapping.get(identity)
+    if profile is None:
+        raise ValueError("unknown node identity")
+    return config["nodes"][profile]
+
+
+def node_aliases(config):
+    mapping = node_profiles(config)
+    common = config["common"]
+    aliases = common.get("node_aliases")
+    if aliases is None:
+        aliases = {"sgp01": "altara01"} if "altara01" in mapping and "sgp01" not in mapping else {}
+    if not isinstance(aliases, dict):
+        raise ValueError("invalid node identity aliases")
+    identities = set(mapping)
+    for alias, target in aliases.items():
+        if (not isinstance(alias, str) or not NODE_ID.fullmatch(alias)
+                or alias in identities
+                or not isinstance(target, str) or target not in identities):
+            raise ValueError("invalid node identity aliases")
+    return aliases
+
+
+def canonical_node_identity(config, identity):
+    mapping = node_profiles(config)
+    aliases = node_aliases(config)
+    if not isinstance(identity, str):
+        raise ValueError("unknown node identity")
+    if identity in mapping:
+        return identity
+    target = aliases.get(identity)
+    if target is None:
+        raise ValueError("unknown node identity")
+    return target
+
+
+def panel_node_identity(config):
+    identity = config.get("common", {}).get("panel_node")
+    if not isinstance(identity, str) or identity not in node_profiles(config):
+        raise ValueError("deployment config has no valid panel node identity")
+    return identity
+
+
+def _endpoint_port(value):
+    if not isinstance(value, str) or not value or len(value) > 200:
+        raise ValueError("invalid discovery endpoint")
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("invalid discovery endpoint") from exc
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment
+            or port is None or not 1 <= port <= 65535):
+        raise ValueError("invalid discovery endpoint")
+    host = parsed.hostname.rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        labels = host.split(".")
+        if any(not label or len(label) > 63 or label[0] == "-" or label[-1] == "-"
+               or not re.fullmatch(r"[a-zA-Z0-9-]+", label) for label in labels):
+            raise ValueError("invalid discovery endpoint")
+    return port
+
+
 def validate_configuration(contents):
     config = json.loads(contents["config/nodes.json"])
     if (config.get("schema") != 1 or config.get("repository") != REPOSITORY
             or config.get("channel") != CHANNEL):
         raise ValueError("unsupported deployment source")
     common = config["common"]
+    nodes = config["nodes"]
+    if not isinstance(nodes, dict) or not nodes:
+        raise ValueError("invalid node profiles")
     bounds = {"check_seconds": (30, 3600), "startup_seconds": (10, 120),
               "health_seconds": (3, 120), "max_rss_mb": (64, 4096),
               "relay_seats": (7, 7), "max_rooms": (1, 1000),
@@ -64,39 +161,46 @@ def validate_configuration(contents):
         value = common.get(name)
         if type(value) is not int or not low <= value <= high:
             raise ValueError("invalid deployment setting: " + name)
-    legacy_nodes = {
-        "noble": {"port": 30811},
-        "de3": {"port": 28068},
-        "sgp01": {"port": 26475, "ssh_port": 25380},
-    }
-    legacy_servers = [
-        "http://host.noblehost.cc:30811",
-        "http://de3.nodaroo.fun:28068",
-        "http://sg-sgp05.altare.global:26475",
-    ]
-    current_nodes = {
-        "noble": {"port": 30811},
-        "noble02": {"port": 31037},
-        "altara01": {"port": 26475, "ssh_port": 25380},
-    }
-    current_servers = [
-        "http://host.noblehost.cc:30811",
-        "http://5.175.222.202:31037",
-        "http://sg-sgp05.altare.global:26475",
-    ]
-    if config["nodes"] == legacy_nodes:
-        expected_servers = legacy_servers
-    elif config["nodes"] == current_nodes:
-        expected_servers = current_servers
-    else:
-        raise ValueError("unknown node profile")
-    for node in config["nodes"].values():
+    identities = node_profiles(config)
+    node_aliases(config)
+    reverse = {profile: identity for identity, profile in identities.items()}
+    for name, node in nodes.items():
+        if not isinstance(name, str) or not NODE_ID.fullmatch(name) or not isinstance(node, dict):
+            raise ValueError("invalid node profile")
         port = node.get("port")
-        if type(port) is not int or not 1024 <= port <= 65535 or port == node.get("ssh_port"):
+        ssh_port = node.get("ssh_port")
+        if type(port) is not int or not 1024 <= port <= 65535:
             raise ValueError("invalid or conflicting service port")
-    servers = json.loads(contents["servers.json"]).get("servers")
-    if servers != expected_servers:
+        if ssh_port is not None and (type(ssh_port) is not int or not 1 <= ssh_port <= 65535
+                                     or port == ssh_port):
+            raise ValueError("invalid or conflicting SSH port")
+
+    server_data = json.loads(contents["servers.json"])
+    servers = server_data.get("servers") if isinstance(server_data, dict) else None
+    if (not isinstance(servers, list) or len(servers) != len(nodes)
+            or any(not isinstance(server, str) for server in servers)
+            or len(set(servers)) != len(servers)):
         raise ValueError("discovery endpoints do not match the node profiles")
+    ordered_identities = [reverse[name] for name in nodes]
+    node_urls = common.get("node_urls")
+    if node_urls is None:
+        # Older packages only stored ports in nodes.json; retain their ordered
+        # endpoint list while validating that every endpoint still matches a node.
+        for name, server in zip(nodes, servers):
+            if _endpoint_port(server) != nodes[name]["port"]:
+                raise ValueError("discovery endpoint port does not match its node profile")
+    else:
+        if not isinstance(node_urls, dict) or set(node_urls) != set(identities):
+            raise ValueError("discovery URL map does not match the node identities")
+        expected_servers = [node_urls[identity] for identity in ordered_identities]
+        if servers != expected_servers:
+            raise ValueError("discovery endpoints do not match the node URL map")
+        for identity, server in node_urls.items():
+            if _endpoint_port(server) != node_profile(config, identity)["port"]:
+                raise ValueError("discovery endpoint port does not match its node profile")
+    panel_node = common.get("panel_node")
+    if panel_node is not None:
+        panel_node_identity(config)
     return config
 
 
@@ -239,8 +343,7 @@ def project(root, revision):
 def initialize(root, node, revision):
     root = Path(root)
     config = json.loads((release_dir(root, revision) / "config/nodes.json").read_text())
-    if node not in config["nodes"]:
-        raise ValueError("unknown node identity")
+    node_profile(config, node)
     if (root / ".deploy/state.json").exists():
         raise ValueError("deployment is already initialized")
     project(root, revision)

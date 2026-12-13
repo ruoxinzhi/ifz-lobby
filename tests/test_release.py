@@ -41,6 +41,8 @@ class ReleaseTest(unittest.TestCase):
         }
         config = json.loads(self.files["config/nodes.json"])
         config["nodes"] = legacy_nodes
+        for key in ("node_profiles", "node_urls", "panel_node", "node_aliases"):
+            config["common"].pop(key, None)
         contents = {name: self.files[name] for name in names}
         contents["config/nodes.json"] = json.dumps(config).encode()
         servers = json.loads(contents["servers.json"])

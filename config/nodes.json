@@ -10,7 +10,21 @@
     "relay_seats": 7,
     "max_rooms": 120,
     "max_rooms_per_ip": 8,
-    "nofile": 65535
+    "nofile": 65535,
+    "panel_node": "noble02",
+    "node_profiles": {
+      "noble": "noble",
+      "noble02": "noble02",
+      "altara01": "altara01"
+    },
+    "node_aliases": {
+      "sgp01": "altara01"
+    },
+    "node_urls": {
+      "noble": "http://host.noblehost.cc:30811",
+      "noble02": "http://5.175.222.202:31037",
+      "altara01": "http://sg-sgp05.altare.global:26475"
+    }
   },
   "nodes": {
     "noble": {"port": 30811},

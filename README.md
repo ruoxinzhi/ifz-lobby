@@ -33,7 +33,7 @@ Git 提交中的完整文件，检查文件清单、大小、SHA-256、Python �
 | 内容 | 文件 |
 |---|---|
 | 客户端收到的节点列表 | `servers.json` |
-| 三台端口、轮询间隔、容量、健康检查、内存阈值 | `config/nodes.json` |
+| 节点身份映射、公开地址、端口、轮询间隔、容量与健康阈值 | `config/nodes.json` |
 | 大厅、中转、遥测和管理 API | `lobby_server.py` |
 | 运行版本切换与健康回滚 | `deploy/bootstrap.py`、`deploy/runner.py` |
 | 发布包校验、安装、数据边界 | `deploy/release.py` |
@@ -49,6 +49,12 @@ Git 提交中的完整文件，检查文件清单、大小、SHA-256、Python �
 Altara 新加坡节点的 SSH 端口是 25380，业务端口是 26475。
 修改业务端口时同时修改 `servers.json`，并先确认托管平台已分配新端口。
 NobleHost 面板节点的 IP 与端口为精确登记值；其他裸 IP 不接受。管理密码和 SSH/SFTP 凭据不进入 GitHub。
+
+`common.node_profiles` 将稳定的 `.node.json` 身份映射到运行 profile，`common.node_urls`
+是公开地址来源，`common.node_aliases` 保留旧节点身份，`common.panel_node` 指定面板首次安装身份。新增或改名 profile 时更新这些
+映射与 `servers.json`；发布校验按数据核对节点和端点，不再把 profile 名称、IP 或端口写死在
+`deploy/release.py`。客户端地址白名单仍独立；新域名或裸 IP 还需通过客户端配置与运维节点白名单。
+新管理节点也需在本地 `ifz-ops` 中登记对应的 SFTP/SSH 通道。
 
 ## 首次安装
 

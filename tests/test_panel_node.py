@@ -1,5 +1,6 @@
 """First install and fixed-address validation for the Python-only panel node."""
 import io
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -11,7 +12,7 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from deploy import panel_start, release
+from deploy import panel_start, release, runner
 
 
 def load_root_panel_entry():
@@ -31,16 +32,48 @@ class PanelNodeTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def archive(self):
+    def archive(self, manifest=None, contents=None):
         result = io.BytesIO()
         with zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as output:
-            for name, body in self.files.items():
+            for name, body in (contents or self.files).items():
                 output.writestr("release/" + name, body)
-            output.writestr("release/release.json", json.dumps(self.manifest))
+            output.writestr("release/release.json", json.dumps(manifest or self.manifest))
         return result.getvalue()
+
+    def configured_package(self):
+        contents = dict(self.files)
+        config = json.loads(contents["config/nodes.json"])
+        config["nodes"] = {
+            "core": {"port": 30811},
+            "panel-v2": {"port": 31037},
+            "asia": {"port": 26475, "ssh_port": 25380},
+            "west-container": {"port": 28068, "region": "west"},
+        }
+        config["common"]["node_profiles"] = {
+            "noble": "core", "noble02": "panel-v2", "altara01": "asia",
+            "west-edge": "west-container"}
+        config["common"]["node_aliases"] = {"sgp-legacy": "altara01"}
+        config["common"]["node_urls"] = {
+            "noble": "http://host.noblehost.cc:30811",
+            "noble02": "http://5.175.222.202:31037",
+            "altara01": "http://sg-sgp05.altare.global:26475",
+            "west-edge": "https://west.nodaroo.fun:28068"}
+        config["common"]["panel_node"] = "noble02"
+        contents["config/nodes.json"] = json.dumps(config).encode("utf-8")
+        servers = json.loads(contents["servers.json"])
+        servers["servers"] = list(config["common"]["node_urls"].values())
+        contents["servers.json"] = json.dumps(servers).encode("utf-8")
+        manifest = json.loads(json.dumps(self.manifest))
+        for name in ("config/nodes.json", "servers.json"):
+            body = contents[name]
+            manifest["files"][name] = {
+                "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+        return manifest, contents
 
     def test_published_configuration_accepts_only_the_registered_ip_and_port(self):
         config = release.validate_configuration(self.files)
+        self.assertIn("panel_start.py", self.manifest["files"])
+        self.assertIn("deploy/panel_start.py", self.manifest["files"])
         self.assertEqual(set(config["nodes"]), {"noble", "noble02", "altara01"})
         self.assertEqual(config["nodes"]["noble02"]["port"], 31037)
         self.assertEqual(config["nodes"]["altara01"]["port"], 26475)
@@ -58,14 +91,30 @@ class PanelNodeTest(unittest.TestCase):
         live_rooms = b'{"rooms":["existing"]}'
         (self.root / "rooms.json").write_bytes(live_rooms)
         with mock.patch.object(panel_start, "load_release", return_value=release), \
-             mock.patch.object(release, "published_commit", return_value="a" * 40), \
+             mock.patch.object(release, "published_commit", return_value="b" * 40), \
              mock.patch.object(release, "download", return_value=self.archive()):
+            installed = panel_start.ensure_installed(self.root)
+
+        self.assertEqual(installed["revision"], "a" * 40)
+        self.assertFalse(release.release_dir(self.root, "b" * 40).exists())
+        self.assertEqual(json.loads((self.root / ".node.json").read_text(encoding="utf-8"))["node"],
+                         "noble02")
+        self.assertEqual((self.root / "rooms.json").read_bytes(), live_rooms)
+
+    def test_first_start_resolves_panel_identity_from_configuration(self):
+        manifest, contents = self.configured_package()
+        config = release.validate_configuration(contents)
+        self.assertEqual(runner.canonical_node("noble02", config), "noble02")
+        self.assertEqual(release.node_profile(config, "noble02"), config["nodes"]["panel-v2"])
+        with mock.patch.object(panel_start, "load_release", return_value=release), \
+             mock.patch.object(release, "published_commit", return_value="b" * 40), \
+             mock.patch.object(release, "download", return_value=self.archive(manifest, contents)):
             installed = panel_start.ensure_installed(self.root)
 
         self.assertEqual(installed["revision"], "a" * 40)
         self.assertEqual(json.loads((self.root / ".node.json").read_text(encoding="utf-8"))["node"],
                          "noble02")
-        self.assertEqual((self.root / "rooms.json").read_bytes(), live_rooms)
+        self.assertEqual(release.load_state(self.root)["current"], "a" * 40)
 
     def test_first_start_uses_manifest_revision_not_deploy_branch_commit(self):
         published_revision = "a" * 40
@@ -137,12 +186,46 @@ class PanelNodeTest(unittest.TestCase):
         self.assertEqual(engine_path.read_bytes(), engine_source)
 
     def test_panel_entry_refuses_to_repurpose_another_node_installation(self):
-        state = self.root / ".deploy" / "state.json"
-        state.parent.mkdir(parents=True)
-        state.write_text("{}", encoding="utf-8")
-        (self.root / ".node.json").write_text('{"node":"noble"}', encoding="utf-8")
-        with self.assertRaises(ValueError):
+        release.stage_archive(self.root, self.archive())
+        release.initialize(self.root, "noble", "a" * 40)
+        with mock.patch.object(panel_start, "load_release", return_value=release), \
+             self.assertRaises(ValueError):
             panel_start.ensure_installed(self.root)
+
+    def test_retired_identity_aliases_are_loaded_from_release_configuration(self):
+        _manifest, contents = self.configured_package()
+        config = release.validate_configuration(contents)
+        self.assertEqual(runner.canonical_node("sgp-legacy", config), "altara01")
+
+    def test_release_rejects_aliases_that_do_not_resolve_to_a_stable_identity(self):
+        manifest, contents = self.configured_package()
+        config = json.loads(contents["config/nodes.json"])
+        config["common"]["node_aliases"]["orphan"] = "missing-node"
+        contents["config/nodes.json"] = json.dumps(config).encode("utf-8")
+        manifest["files"]["config/nodes.json"] = {
+            "bytes": len(contents["config/nodes.json"]),
+            "sha256": hashlib.sha256(contents["config/nodes.json"]).hexdigest()}
+
+        with self.assertRaisesRegex(ValueError, "identity aliases"):
+            release.validate_configuration(contents)
+
+    def test_existing_legacy_panel_keeps_its_identity_until_config_migration(self):
+        contents = dict(self.files)
+        config = json.loads(contents["config/nodes.json"])
+        for name in ("panel_node", "node_profiles", "node_urls"):
+            config["common"].pop(name, None)
+        contents["config/nodes.json"] = json.dumps(config).encode("utf-8")
+        manifest = json.loads(json.dumps(self.manifest))
+        body = contents["config/nodes.json"]
+        manifest["files"]["config/nodes.json"] = {
+            "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+        release.stage_archive(self.root, self.archive(manifest, contents))
+        release.initialize(self.root, "noble02", "a" * 40)
+
+        with mock.patch.object(panel_start, "load_release", return_value=release):
+            self.assertIsNone(panel_start.ensure_installed(self.root))
+        self.assertEqual(json.loads((self.root / ".node.json").read_text(encoding="utf-8"))["node"],
+                         "noble02")
 
 
 if __name__ == "__main__":
