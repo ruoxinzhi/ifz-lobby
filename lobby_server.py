@@ -1254,13 +1254,15 @@ class RelayPeer:
         self.ready = threading.Event()
         self.write_lock = threading.Lock()
         self.partner = None
+        _enable_nodelay(conn)
 
     def send(self, data):
         try:
             with self.write_lock:
                 self.conn.sendall(data)
+            return True
         except Exception:
-            pass
+            return False
 
     def close_quiet(self):
         # shutdown 唤醒另一端阻塞中的 recv，close 才真正生效；只 close 的话，
@@ -1325,7 +1327,8 @@ def _relay_pump(src, dst):
             if not data:
                 break
             _note_bytes(len(data))
-            dst.send(data)
+            if not dst.send(data):
+                break
     except Exception:
         pass
     finally:
@@ -1333,6 +1336,13 @@ def _relay_pump(src, dst):
         dst.close_quiet()
         src.leave()
         dst.leave()
+
+
+def _enable_nodelay(conn):
+    try:
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except Exception:
+        pass
 
 
 def _relay_pair(host_peer, guest_peer):
@@ -1346,6 +1356,7 @@ def _relay_pair(host_peer, guest_peer):
 class Handler(BaseHTTPRequestHandler):
     server_version = "IFZLobby/1.0"
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
 
     # ---- helpers ----
     def _send(self, obj, status=200):

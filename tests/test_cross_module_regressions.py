@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import socket
 import tempfile
 import threading
 import unittest
@@ -183,6 +184,43 @@ class CrossModuleRegressions(unittest.TestCase):
             worker.join(timeout=2)
         self.assertFalse(worker.is_alive())
         self.assertFalse(path.exists())
+
+    def test_relay_peer_enables_tcp_nodelay_and_stops_pump_on_send_failure(self):
+        self.assertTrue(self.lobby.Handler.disable_nagle_algorithm)
+        left, right = socket.socketpair()
+        try:
+            peer = self.lobby.RelayPeer(left, ("127.0.0.1", 1), "host", "NODELAY")
+            self.assertEqual(left.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 1)
+            right.close()
+            left.close()
+            self.assertFalse(peer.send(b"ping"))
+        finally:
+            try:
+                left.close()
+            except OSError:
+                pass
+            try:
+                right.close()
+            except OSError:
+                pass
+
+        src_a, src_b = socket.socketpair()
+        dst_a, dst_b = socket.socketpair()
+        try:
+            src_peer = self.lobby.RelayPeer(src_a, ("127.0.0.1", 1), "host", "PUMP")
+            dst_peer = self.lobby.RelayPeer(dst_a, ("127.0.0.1", 2), "guest", "PUMP")
+            dst_a.close()
+            src_b.sendall(b"hello")
+            worker = threading.Thread(target=self.lobby._relay_pump, args=(src_peer, dst_peer))
+            worker.start()
+            worker.join(timeout=2)
+            self.assertFalse(worker.is_alive(), "relay pump did not exit after destination send failure")
+        finally:
+            for sock in (src_a, src_b, dst_a, dst_b):
+                try:
+                    sock.close()
+                except OSError:
+                    pass
 
 
 @unittest.skipUnless((ROOT.parent / "ifz-mod-dev/modpack/tools/lobby_server.py").is_file(),
