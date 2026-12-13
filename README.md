@@ -123,7 +123,8 @@ python -m ifzops logs altara01 --lines 40 --json
 GET     /health                          健康状态和源码提交
 GET     /metrics                         容量、流量与进程指标
 GET     /api/servers                     节点列表
-GET     /api/rooms?q=关键词                搜索房间
+GET     /api/rooms?q=关键词                搜索房间，带中转码的条目附本节点 relay_free 可配对数
+GET     /api/relay?room=<code>            查询本节点实时中转空位，供手填码与旧列表使用
 POST    /api/room                        注册房间
 POST    /api/room/<code>/heartbeat        房间保活
 DELETE  /api/room/<code>?token=...        注销房间

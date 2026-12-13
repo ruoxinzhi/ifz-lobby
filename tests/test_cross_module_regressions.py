@@ -53,12 +53,37 @@ class CrossModuleRegressions(unittest.TestCase):
             return response.code, json.load(response)
 
     def test_relay_advertises_only_seats_ready_to_pair(self):
+        self.request("/api/room", {"name": "available", "port": 7779, "relay": "ABC234"})
         seat = mock.Mock(accepted=False, paired=False)
         self.lobby._relay_rooms["ABC234"] = {"hosts": [seat, None], "pairs": []}
         for accepted, paired, expected in [(False, False, 0), (True, False, 1), (True, True, 0)]:
             seat.accepted, seat.paired = accepted, paired
             self.assertEqual(self.request("/api/relay?room=ABC234")[1]["free"], expected)
+            row = self.request("/api/rooms?q=available")[1]["rooms"][0]
+            self.assertEqual(row.get("relay_free"), expected)
             self.assertEqual(self.lobby._gauge()[-1], expected)
+        self.lobby._relay_rooms.clear()
+        self.assertEqual(self.request("/api/rooms")[1]["rooms"][0]["relay_free"], 0)
+
+    def test_lobby_responses_do_not_hold_shared_locks(self):
+        writes = []
+        original = self.lobby.Handler.send_response
+
+        def observe(handler, *args, **kwargs):
+            writes.append((self.lobby._lock._is_owned(), self.lobby._relay_lock.locked()))
+            return original(handler, *args, **kwargs)
+
+        with mock.patch.object(self.lobby.Handler, "send_response", observe):
+            self.assertEqual(self.request("/api/rooms")[0], 200)
+            self.assertEqual(self.request("/api/room/ABC234/heartbeat", {})[0], 404)
+            with mock.patch.object(self.lobby, "MAX_ROOMS", 0):
+                self.assertEqual(self.request("/api/room", {"name": "full", "port": 7779})[0], 503)
+            with socket.create_connection(self.server.server_address, timeout=2) as client:
+                client.sendall(b"CONNECT /relay?room=ABC234&role=guest HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                with client.makefile("rb") as response:
+                    self.assertIn(b" 404 ", response.readline())
+                    response.read()
+        self.assertEqual(writes, [(False, False)] * 4)
 
     def test_heartbeat_updates_relay_without_changing_the_room_code(self):
         _, lease = self.request("/api/room", {"name": "changing", "port": 7779})

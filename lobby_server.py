@@ -690,6 +690,10 @@ def _relay_available(peer):
     return peer is not None and peer.accepted and not peer.paired
 
 
+def _relay_free_locked(state):
+    return sum(1 for host in state["hosts"] if _relay_available(host)) if state else 0
+
+
 def _gauge():
     """现算的瞬时量：房间、中转房间、已配对客人、可用座位。"""
     with _lock:
@@ -697,8 +701,7 @@ def _gauge():
     with _relay_lock:
         relay_rooms = len(_relay_rooms)
         pairs = sum(len(st["pairs"]) for st in _relay_rooms.values())
-        free = sum(1 for st in _relay_rooms.values()
-                   for h in st["hosts"] if _relay_available(h))
+        free = sum(_relay_free_locked(st) for st in _relay_rooms.values())
     return rooms, relay_rooms, pairs, free
 
 
@@ -1361,6 +1364,30 @@ def _relay_pair(host_peer, guest_peer):
     # Wake the host only after the guest's CONNECT response has been flushed.
 
 
+def _claim_relay(peer):
+    with _relay_lock:
+        st = _relay_rooms.get(peer.room)
+        if peer.role == "host":
+            if st is None:
+                if len(_relay_rooms) >= MAX_ROOMS:
+                    return None, (503, "relay full")
+                st = {"hosts": [None] * MAX_RELAY_GUESTS, "pairs": [], "created": _now()}
+                _relay_rooms[peer.room] = st
+            for slot, host in enumerate(st["hosts"]):
+                if host is None:
+                    st["hosts"][slot] = peer
+                    return slot, None
+            return None, (409, "no free host slot")
+        if st is None:
+            return None, (404, "room has no host")
+        for slot, host in enumerate(st["hosts"]):
+            if _relay_available(host):
+                st["pairs"].append((host, peer))
+                _relay_pair(host, peer)
+                return slot, None
+        return None, (404, "no host waiting")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "IFZLobby/1.0"
     protocol_version = "HTTP/1.1"
@@ -1656,11 +1683,10 @@ class Handler(BaseHTTPRequestHandler):
                 if st is None:
                     hosts = 0
                     guests = 0
-                    free = 0
                 else:
                     hosts = sum(1 for h in st["hosts"] if h is not None)
                     guests = len(st["pairs"])
-                    free = sum(1 for h in st["hosts"] if _relay_available(h))
+                free = _relay_free_locked(st)
             return self._send({"ok": True, "room": room, "hosts": hosts,
                                "guests": guests, "free": free,
                                "seats": MAX_RELAY_GUESTS})
@@ -1685,8 +1711,13 @@ class Handler(BaseHTTPRequestHandler):
                         "players": r.get("players", 1),
                         "age": int(_now() - r["updated"]),
                     })
-                rows.sort(key=lambda x: (-x["players"], x["name"]))
-                return self._send({"ok": True, "count": len(rows), "rooms": rows})
+            # Copy room fields first. Seat counts are hints, CONNECT is authoritative.
+            with _relay_lock:
+                for row in rows:
+                    if row["relay"]:
+                        row["relay_free"] = _relay_free_locked(_relay_rooms.get(row["relay"]))
+            rows.sort(key=lambda x: (-x["players"], x["name"]))
+            return self._send({"ok": True, "count": len(rows), "rooms": rows})
         return self._send({"ok": False, "error": "not found"}, 404)
 
     def do_POST(self):
@@ -1717,31 +1748,30 @@ class Handler(BaseHTTPRequestHandler):
                 _count("reject_bad")
                 return self._send({"ok": False, "error": "bad room identity"}, 400)
             ip = self._origin_ip(body)
+            refusal = None
             with _lock:
                 _prune_locked()
-                mine = [c for c, r in _rooms.items() if r["ip"] == ip]
                 if len(_rooms) >= MAX_ROOMS:
                     _count("reject_full")
-                    return self._send({"ok": False, "error": "lobby full"}, 503)
-                if len(mine) >= MAX_PER_IP:
+                    refusal = ("lobby full", 503)
+                elif sum(1 for r in _rooms.values() if r["ip"] == ip) >= MAX_PER_IP:
                     _count("reject_ip")
-                    return self._send({"ok": False, "error": "too many rooms from this ip"}, 429)
-                code = _new_code_locked()
-                token = secrets.token_hex(16)
-                _rooms[code] = {
-                    "name": name,
-                    "token": token,
-                    "ip": ip,
-                    "port": port,
-                    "city": _clean_name(body.get("city"))[:24],
-                    "steam": _clean_steam(body.get("steam")),
-                    "relay": _clean_relay(body.get("relay")),
-                    "world_id": world_id,
-                    "room_id": room_id,
-                    "players": body.get("players") if isinstance(body.get("players"), int) else 1,
-                    "updated": _now(),
-                }
-                _save_locked()
+                    refusal = ("too many rooms from this ip", 429)
+                else:
+                    code = _new_code_locked()
+                    token = secrets.token_hex(16)
+                    _rooms[code] = {
+                        "name": name, "token": token, "ip": ip, "port": port,
+                        "city": _clean_name(body.get("city"))[:24],
+                        "steam": _clean_steam(body.get("steam")),
+                        "relay": _clean_relay(body.get("relay")),
+                        "world_id": world_id, "room_id": room_id,
+                        "players": body.get("players") if isinstance(body.get("players"), int) else 1,
+                        "updated": _now(),
+                    }
+                    _save_locked()
+            if refusal:
+                return self._send({"ok": False, "error": refusal[0]}, refusal[1])
             _count("registrations")
             print("[lobby] register " + code + " " + name + " " + ip + ":" + str(port), flush=True)
             return self._send({"ok": True, "code": code, "token": token,
@@ -1749,21 +1779,25 @@ class Handler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/room/") and path.endswith("/heartbeat"):
             code = unquote(path[len("/api/room/"):-len("/heartbeat")]).strip().upper()
+            refusal = None
             with _lock:
                 r = _rooms.get(code)
                 if r is None:
-                    return self._send({"ok": False, "error": "no such room"}, 404)
-                if body.get("token") != r["token"]:
-                    return self._send({"ok": False, "error": "bad token"}, 403)
-                r["updated"] = _now()
-                if isinstance(body.get("players"), int) and 0 <= body["players"] <= 32:
-                    r["players"] = body["players"]
-                if isinstance(body.get("city"), str):
-                    r["city"] = _clean_name(body["city"])[:24]
-                if "relay" in body:
-                    r["relay"] = _clean_relay(body["relay"])
-                if not _save_locked():
-                    return self._send({"ok": False, "error": "room state unavailable"}, 500)
+                    refusal = ("no such room", 404)
+                elif body.get("token") != r["token"]:
+                    refusal = ("bad token", 403)
+                else:
+                    r["updated"] = _now()
+                    if isinstance(body.get("players"), int) and 0 <= body["players"] <= 32:
+                        r["players"] = body["players"]
+                    if isinstance(body.get("city"), str):
+                        r["city"] = _clean_name(body["city"])[:24]
+                    if "relay" in body:
+                        r["relay"] = _clean_relay(body["relay"])
+                    if not _save_locked():
+                        refusal = ("room state unavailable", 500)
+            if refusal:
+                return self._send({"ok": False, "error": refusal[0]}, refusal[1])
             return self._send({"ok": True, "code": code})
 
         return self._send({"ok": False, "error": "not found"}, 404)
@@ -1786,36 +1820,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400, "bad role")
             return
         peer = RelayPeer(self.connection, self.client_address, role, room)
-        host_peer = None
-        slot = -1
-        with _relay_lock:
-            st = _relay_rooms.get(room)
-            if role == "host":
-                if st is None:
-                    if len(_relay_rooms) >= MAX_ROOMS:
-                        self.send_error(503, "relay full")
-                        return
-                    st = {"hosts": [None] * MAX_RELAY_GUESTS,
-                          "pairs": [], "created": _now()}
-                    _relay_rooms[room] = st
-                if all(h is not None for h in st["hosts"]):
-                    self.send_error(409, "no free host slot")
-                    return
-                slot = next(i for i, h in enumerate(st["hosts"]) if h is None)
-                st["hosts"][slot] = peer
-            else:
-                if st is None:
-                    self.send_error(404, "room has no host")
-                    return
-                for i, h in enumerate(st["hosts"]):
-                    if _relay_available(h):
-                        host_peer, slot = h, i
-                        break
-                if host_peer is None:
-                    self.send_error(404, "no host waiting")
-                    return
-                st["pairs"].append((host_peer, peer))
-                _relay_pair(host_peer, peer)
+        slot, refusal = _claim_relay(peer)
+        if refusal:
+            self.send_error(*refusal)
+            return
         self.close_connection = True
         try:
             self.send_response(200, "Connection Established")
@@ -1842,7 +1850,7 @@ class Handler(BaseHTTPRequestHandler):
             _relay_pump(peer, peer.partner)
             return
         _count("pairs")
-        host_peer.ready.set()
+        peer.partner.ready.set()
         print("[relay] guest paired slot %d in %s from %s"
               % (slot, room, self.client_address[0]), flush=True)
         _relay_pump(peer, peer.partner)
@@ -1855,14 +1863,18 @@ class Handler(BaseHTTPRequestHandler):
         code = unquote(path[len("/api/room/"):]).strip().upper()
         token = (parse_qs(u.query).get("token", [""])[0]
                  or self.headers.get("X-IFZ-Token", ""))
+        refusal = None
         with _lock:
             r = _rooms.get(code)
             if r is None:
-                return self._send({"ok": False, "error": "no such room"}, 404)
-            if token != r["token"]:
-                return self._send({"ok": False, "error": "bad token"}, 403)
-            del _rooms[code]
-            _save_locked()
+                refusal = ("no such room", 404)
+            elif token != r["token"]:
+                refusal = ("bad token", 403)
+            else:
+                del _rooms[code]
+                _save_locked()
+        if refusal:
+            return self._send({"ok": False, "error": refusal[0]}, refusal[1])
         print("[lobby] unregister " + code, flush=True)
         return self._send({"ok": True, "code": code})
 
