@@ -78,7 +78,7 @@ def windows_launcher(root, python):
 
 
 def windows_task_command(root, python, task_name="IFZ-Lobby"):
-    command = str(Path(root) / "run-ifz-lobby.cmd")
+    command = str(root).rstrip("\\/") + "\\run-ifz-lobby.cmd"
     return [
         "schtasks",
         "/Create",
