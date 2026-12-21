@@ -45,6 +45,8 @@ Git 提交中的完整文件，检查文件清单、大小、SHA-256、Python �
 | `noble` | `http://host.noblehost.cc:30811` | `/home/container` |
 | `noble02` | `http://5.175.222.202:31037` | `/home/container` |
 | `altara01` | `http://sg-sgp05.altare.global:26475` | `/opt/ifz-lobby` |
+| `windows` | `http://mc.yqst.top:31037` | `C:\ProgramData\IFZ-Lobby` |
+| `linuxs` | `http://har.yqst.top:31037` | `/opt/ifz-lobby` |
 
 Altara 新加坡节点的 SSH 端口是 25380，业务端口是 26475。
 修改业务端口时同时修改 `servers.json`，并先确认托管平台已分配新端口。
@@ -58,17 +60,65 @@ NobleHost 面板节点的 IP 与端口为精确登记值；其他裸 IP 不接�
 
 ## 首次安装
 
-先将本仓库文件放入新机器，执行：
+新机器必须先在 `config/nodes.json` 中拥有独立节点身份和端口；公开域名或 IP 还要同步到
+`common.node_urls`、`servers.json` 和客户端地址白名单。部署脚本不会替新机器猜测节点身份。
+
+Linux / Linux NAS 将本仓库放入机器后执行：
 
 ```sh
-sh deploy/bootstrap.sh altara01 /opt/ifz-lobby
+sudo sh deploy/bootstrap.sh altara01 /opt/ifz-lobby
 ```
+
+脚本先检测 Python 3.11+；缺失时会尝试 `apt-get`、`dnf`、`yum`、`apk`、`zypper`、
+`pacman` 或 `opkg`，并依次尝试系统提供的新版本包。包管理器仍只能提供旧版 Python 时，
+脚本会下载固定版本 `python-build-standalone`，校验 SHA-256 后安装到任务目录的
+`.deploy/python`；支持 x86_64/aarch64 的 glibc 与 musl 系统。已有独立解释器时可直接指定：
+
+```sh
+sudo env IFZ_PORTABLE_PYTHON=/volume1/tools/python3.12/bin/python3 \
+  sh deploy/bootstrap.sh altara01 /opt/ifz-lobby
+```
+
+之后由跨平台 `deploy/provision.py` 校验磁盘与节点配置、安装不可变发布包，并按宿主环境
+注册 systemd、Synology rc.d、OpenRC 或 SysV 自启。检测到 `ufw` 或 `firewall-cmd` 时会开放
+节点 TCP 端口；NAS 自带防火墙和云安全组仍需放行同一端口。
+
+Windows 服务器以管理员身份打开 PowerShell 执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy\bootstrap.ps1 `
+  -Node altara01 -Root C:\ProgramData\IFZ-Lobby
+```
+
+Windows 脚本会检测 Python 3.11+；缺失时优先用 `winget` 安装 Python 3.12，没有 `winget`
+则下载并验证 Python Software Foundation 数字签名后静默安装。随后创建开机即运行的
+`IFZ-Lobby` SYSTEM 计划任务并添加入站 TCP 防火墙规则。已有 Python 可用 `-PythonPath`
+指定绝对路径或命令名。
+
+两端都支持只检查不写入的预览，以及不注册自启的安装：
+
+```sh
+sh deploy/bootstrap.sh altara01 /opt/ifz-lobby --dry-run --json --no-autostart
+```
+
+```powershell
+.\deploy\bootstrap.ps1 -Node altara01 -Root C:\ProgramData\IFZ-Lobby `
+  -DryRun -Json -NoAutostart
+```
+
+重复执行会识别已有 `.deploy/state.json` 并继续补齐缺失的自启配置，不会下载第二个版本或覆盖
+`rooms.json`、遥测和管理令牌。服务配置未变化时只确保服务已启动，配置变化时才重启；安装后
+会等待本机 `/health` 返回正确版本，失败则命令以非零状态退出。已安装节点继续由稳定守护进程
+自动校验、空闲切换和失败回滚。
+
+只把 `bootstrap.sh` 或 `bootstrap.ps1` 复制到新机器也可以执行。入口会先解析 `main` 分支当前
+提交，再只按该不可变 Git SHA 下载并校验完整部署助手到临时目录，然后执行安装；不会从可变的
+分支 URL 直接下载并以管理员身份运行，也不会覆盖目标目录已有节点配置。
 
 香港使用 `noble /home/container`。
 已初始化机器的面板入口仍然是 `python -u -B main.py`。无进程面板的容器可执行
 `sh deploy/start.sh` 后台启动，Altara 新加坡节点的登录 shell 钩子在 `deploy/profile-hook.sh`。
-单实例锁会阻止重复启动。启用 systemd 时将 `deploy/ifz-lobby.service` 安装到
-系统服务目录；该服务同样运行 `main.py`。
+单实例锁会阻止重复启动。
 
 首次迁移会先保存旧脚本和配置，SFTP 节点借助现有守护进程交接，不要求 SSH。
 日常更新不需要 SFTP、SSH、服务器上的 Git 或服务器上的 GitHub 令牌。

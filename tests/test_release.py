@@ -81,13 +81,6 @@ class ReleaseTest(unittest.TestCase):
         contents = dict(self.files)
         for name in ("panel_start.py", "deploy/panel_start.py"):
             contents[name] = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
-        config = json.loads(contents["config/nodes.json"])
-        config["nodes"] = {"noble": {"port": 30811}, "noble02": {"port": 31037},
-                           "altara01": {"port": 26475, "ssh_port": 25380}}
-        contents["config/nodes.json"] = json.dumps(config).encode()
-        contents["servers.json"] = json.dumps({"servers": [
-            "http://host.noblehost.cc:30811", "http://5.175.222.202:31037",
-            "http://sg-sgp05.altare.global:26475"]}).encode()
         manifest = copy.deepcopy(self.manifest)
         manifest.update(revision="b" * 40, sequence=2)
         manifest["files"] = {name: {"bytes": len(body),
