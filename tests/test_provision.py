@@ -33,6 +33,43 @@ def load_provision():
 
 
 class ProvisioningTests(unittest.TestCase):
+    def test_first_no_autostart_install_keeps_runtime_report_fields(self):
+        provision = load_provision()
+        with tempfile.TemporaryDirectory(prefix="ifz-provision-first-") as directory:
+            root = Path(directory) / "root"
+
+            def install(install_root, node, python):
+                install_root = Path(install_root)
+                revision = "c" * 40
+                release_root = install_root / ".deploy" / "releases" / revision
+                release_root.mkdir(parents=True)
+                (install_root / ".deploy" / "state.json").write_text(
+                    json.dumps({"schema": 1, "current": revision}), encoding="utf-8")
+                (install_root / ".node.json").write_text(
+                    json.dumps({"node": node}), encoding="utf-8")
+                (install_root / "main.py").write_text("# entry\n", encoding="utf-8")
+                (release_root / "main.py").write_text("# release\n", encoding="utf-8")
+                (release_root / "release.json").write_text("{}\n", encoding="utf-8")
+
+            output = io.StringIO()
+            with mock.patch.object(provision, "selected_python", return_value=Path(sys.executable)), \
+                 mock.patch.object(provision, "python_supported", return_value=True), \
+                 mock.patch.object(provision, "check_disk_space"), \
+                 mock.patch.object(provision, "install_release", side_effect=install), \
+                 contextlib.redirect_stdout(output):
+                code = provision.main([
+                    "--platform", "linux", "--root", str(root), "--node", "noble",
+                    "--python", sys.executable, "--no-autostart", "--json",
+                ])
+
+            report = json.loads(output.getvalue())
+            self.assertEqual(code, 0)
+            self.assertTrue(report["installed"])
+            self.assertEqual(report["service"], "disabled")
+            self.assertFalse(report["autostart"])
+            self.assertEqual(report["platform"], "linux")
+            self.assertEqual(report["release"], "c" * 40)
+
     def test_linux_service_runs_the_stable_entry_and_restarts_after_failure(self):
         provision = load_provision()
         unit = provision.systemd_unit(

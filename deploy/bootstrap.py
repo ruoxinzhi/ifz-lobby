@@ -82,11 +82,13 @@ def run(root):
                         if marker.get("revision") == revision and marker.get("pid") == proc.pid:
                             if candidate:
                                 try:
-                                    release.accept(root, revision)
+                                    accepted_result = release.accept(root, revision)
                                 except Exception as exc:
                                     log("cannot commit candidate (%s)" % type(exc).__name__)
                                     stop_process(proc)
                                     break
+                                if accepted_result and accepted_result.get("warning"):
+                                    log(accepted_result["warning"])
                             accepted = True
                             backoff = 2
                             log("healthy release " + revision[:12])

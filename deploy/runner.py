@@ -49,6 +49,94 @@ def _signal(signum, frame):
     _stopping = True
 
 
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            value = json.load(handle)
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _remove(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def _kill_orphan(pid):
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    if os.name != "nt":
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                return
+            time.sleep(0.1)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def stop_supervisor(root, proc, revision):
+    """Ask the supervisor to stop its child, then verify the acknowledgement."""
+    control = root / ".deploy"
+    request = control / "stop-supervisor.json"
+    ack = control / "stop-supervisor-ack.json"
+    heartbeat = _read_json(root / ".supervisor.heartbeat")
+    child_pid = (heartbeat.get("child_pid")
+                 if heartbeat.get("supervisor_pid") == proc.pid else None)
+    _remove(ack)
+    release.atomic_json(request, {
+        "supervisor_pid": proc.pid, "runner_pid": os.getpid(),
+        "revision": revision, "requested_at": time.time(),
+    })
+    confirmed = False
+    if proc.poll() is None:
+        try:
+            proc.wait(timeout=12)
+        except subprocess.TimeoutExpired:
+            pass
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+    response = _read_json(ack)
+    confirmed = (response.get("supervisor_pid") == proc.pid
+                 and response.get("stopped") is True)
+    if not confirmed and isinstance(child_pid, int):
+        _kill_orphan(child_pid)
+    _remove(request)
+    _remove(ack)
+    return confirmed
+
+
+def confirm_idle_switch(root, proc, revision, candidate, port):
+    if not idle(health(port)):
+        return False
+    quiesce = root / ".deploy/quiesce.json"
+    release.atomic_json(quiesce, {
+        "runner_pid": os.getpid(), "supervisor_pid": proc.pid,
+        "revision": revision, "requested_at": time.time(),
+    })
+    if not idle(health(port)):
+        _remove(quiesce)
+        return False
+    release.request_switch(root, candidate)
+    return True
+
+
 def run():
     root = Path(os.environ["IFZ_INSTALL_ROOT"]).resolve()
     revision = os.environ["IFZ_RELEASE_REVISION"]
@@ -65,6 +153,7 @@ def run():
     env = dict(os.environ, IFZ_MANAGED_RUNTIME="1", IFZ_LOBBY_PORT=str(port),
                IFZ_AUTOUPDATE_SECS="0", IFZ_SUPERVISOR_VERSION="2",
                IFZ_DEPLOYMENT_REVISION=revision, IFZ_NODE_ID=node,
+               IFZ_RUNNER_PID=str(os.getpid()), IFZ_INSTALL_ROOT=str(root),
                IFZ_LOBBY_DATA=str(root / "rooms.json"),
                IFZ_TELEMETRY_DIR=str(root / "telemetry"),
                IFZ_SERVERS_FILE=str(directory / "servers.json"),
@@ -84,6 +173,7 @@ def run():
     next_beat = 0
     candidate = None
     failures = 0
+    quiesce = root / ".deploy/quiesce.json"
     try:
         while not _stopping:
             if proc.poll() is not None:
@@ -124,19 +214,18 @@ def run():
                     failures += 1
                     next_check = now + min(900, interval * (2 ** min(failures - 1, 3)))
                     log(root, "update check failed (%s); keeping current release" % type(exc).__name__)
-            if candidate and idle(health(port)):
-                release.request_switch(root, candidate["revision"])
+            if candidate and confirm_idle_switch(
+                    root, proc, revision, candidate["revision"], port):
                 log(root, "idle switch requested " + candidate["revision"][:12])
                 return 75
+            elif candidate:
+                log(root, "idle switch abandoned: new work arrived before quiesce")
             time.sleep(0.5)
     finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+        stopped = stop_supervisor(root, proc, revision)
+        _remove(quiesce)
+        if not stopped:
+            raise RuntimeError("supervisor did not confirm a clean child shutdown")
     return 0
 
 

@@ -472,8 +472,9 @@ function renderOverview(){
       '<div class="v">' + esc(c[1]) + '</div><div class="s">' + esc(c[2]) + '</div></div>';
   }).join("");
 
-  var net = pairs(m.link_kinds || {});
-  bar($("linkbars"), net.length ? net : [["直连", 0], ["中转", 0], ["Steam", 0]], "");
+  var net = [["直连", sum.link_direct || 0], ["中转", sum.link_relay || 0],
+             ["Steam", sum.link_steam || 0]];
+  bar($("linkbars"), net, "");
   bar($("zerobars"), pairs(sum.layer_zero || {}), "bad");
   bar($("dropbars"), pairs(sum.drop || {}), "bad");
   renderDist();
@@ -723,7 +724,7 @@ _tel_lock = threading.Lock()
 _tel_rate = {}
 _tel_stats = {"sessions": set(), "events": 0, "bytes": 0,
               "rejects": {"rate": 0, "size": 0, "bad": 0}}
-_tel_cache = {"at": 0.0, "days": 0, "body": None}
+_tel_cache = {"at": 0.0, "days": 0, "body": None, "generation": 0}
 
 
 def _tel_day(offset=0):
@@ -782,6 +783,7 @@ def _tel_store(session, body):
         _tel_stats["events"] += len(body.get("events") or [])
         _tel_stats["bytes"] += len(line)
         _tel_cache["at"] = 0.0      # 有新数据进来，汇总立刻失效
+        _tel_cache["generation"] += 1
     return len(line)
 
 
@@ -841,6 +843,7 @@ def _tel_compare_delete(day, files):
                         "pending": [item[0] for item in entries[index + 1:]]}
             deleted.append(session)
             _tel_cache["at"] = 0.0
+            _tel_cache["generation"] += 1
         return {"ok": True, "deleted": deleted}
 
 
@@ -854,15 +857,21 @@ def _tel_prune():
             for name in os.listdir(TELEMETRY_DIR):
                 full = os.path.join(TELEMETRY_DIR, name)
                 if os.path.isdir(full) and name < cutoff:
+                    changed = False
                     for f in os.listdir(full):
                         try:
                             os.remove(os.path.join(full, f))
+                            changed = True
                         except OSError:
                             pass
                     try:
                         os.rmdir(full)
+                        changed = True
                     except OSError:
                         pass
+                    if changed:
+                        _tel_cache["at"] = 0.0
+                        _tel_cache["generation"] += 1
     except Exception:
         pass
 
@@ -1015,64 +1024,103 @@ def _tel_summary(days=7):
         if (_tel_cache["body"] is not None and _tel_cache["days"] == days
                 and time.time() - _tel_cache["at"] < 60.0):
             return _tel_cache["body"]
+        generation = _tel_cache["generation"]
+    return _tel_summary_scan(days, generation)
 
-    out = {"ok": True, "version": VERSION, "days": days, "sessions": 0,
-           "events": 0, "errors": 0, "warns": 0,
-           "mod": {}, "os": {}, "game": {}, "lang": {}, "cores": {},
-           "event": {}, "error": {}, "drop": {},
-           "reconnect_ok": 0, "reconnect_giveup": 0,
-           "layer_zero": {}, "lobby_none": 0, "host_listen_failed": 0}
-    for i in range(days):
-        folder = os.path.join(TELEMETRY_DIR, _tel_day(i))
-        if not os.path.isdir(folder):
-            continue
-        try:
-            names = sorted(os.listdir(folder))[:TELEMETRY_MAX_SESSIONS_DAY]
-        except OSError:
-            continue
-        for name in names:
-            if not name.endswith(".jsonl"):
+
+def _tel_summary_scan(days, generation):
+    for _attempt in range(3):
+        out = {"ok": True, "version": VERSION, "days": days, "sessions": 0,
+               "events": 0, "errors": 0, "warns": 0,
+               "mod": {}, "os": {}, "game": {}, "lang": {}, "cores": {},
+               "event": {}, "error": {}, "drop": {},
+               "reconnect_ok": 0, "reconnect_giveup": 0,
+               "layer_zero": {}, "lobby_none": 0, "host_listen_failed": 0}
+        for i in range(days):
+            folder = os.path.join(TELEMETRY_DIR, _tel_day(i))
+            if not os.path.isdir(folder):
                 continue
-            out["sessions"] += 1
             try:
-                with open(os.path.join(folder, name), encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            payload = json.loads(line)
-                        except ValueError:
-                            continue
-                        if not _valid_tel_payload(payload):
-                            continue
-                        _tel_absorb(out, payload)
+                names = sorted(os.listdir(folder))[:TELEMETRY_MAX_SESSIONS_DAY]
             except OSError:
                 continue
+            for name in names:
+                if not name.endswith(".jsonl"):
+                    continue
+                out["sessions"] += 1
+                session_env = None
+                session_net = {}
+                session_last = {}
+                session_epoch = None
+                first_net = True
+                try:
+                    with open(os.path.join(folder, name), encoding="utf-8") as f:
+                        for line in f:
+                            line = line.strip()
+                            if not line:
+                                continue
+                            try:
+                                payload = json.loads(line)
+                            except ValueError:
+                                continue
+                            if not _valid_tel_payload(payload):
+                                continue
+                            if session_env is None:
+                                session_env = payload.get("env") or {}
+                            net = (payload.get("env") or {}).get("net") or {}
+                            epoch = net.get("epoch")
+                            epoch_changed = first_net
+                            if first_net:
+                                session_epoch = epoch
+                                first_net = False
+                            elif epoch != session_epoch:
+                                session_epoch = epoch
+                                session_last = {}
+                                epoch_changed = True
+                            for kind in ("direct", "relay", "steam", "fail", "drops"):
+                                try:
+                                    value = int(net.get(kind) or 0)
+                                except (TypeError, ValueError):
+                                    continue
+                                if value < 0:
+                                    continue
+                                previous = session_last.get(kind, 0)
+                                delta = value if epoch_changed or value < previous else value - previous
+                                if delta > 0:
+                                    session_net[kind] = session_net.get(kind, 0) + delta
+                                session_last[kind] = value
+                            _tel_absorb_events(out, payload)
+                except OSError:
+                    continue
+                _tel_absorb_env(out, session_env or {}, session_net)
+
+        with _tel_lock:
+            if generation != _tel_cache["generation"]:
+                generation = _tel_cache["generation"]
+                continue
+            _tel_cache["body"] = out
+            _tel_cache["at"] = time.time()
+            _tel_cache["days"] = days
+            return out
     with _tel_lock:
-        _tel_cache["body"] = out
-        _tel_cache["at"] = time.time()
-        _tel_cache["days"] = days
+        _tel_cache["at"] = 0.0
     return out
 
 
-def _tel_absorb(out, payload):
-    env = payload.get("env") or {}
+def _tel_absorb_env(out, env, net):
     _tel_bump(out["mod"], str(env.get("mod", "?")))
     _tel_bump(out["os"], str(env.get("os", "?")))
     _tel_bump(out["game"], str(env.get("game", "?")))
     _tel_bump(out["lang"], str(env.get("lang", "?")))
     _tel_bump(out["cores"], str(env.get("cores", "?")))
-    net = env.get("net") or {}
     for kind in ("direct", "relay", "steam", "fail", "drops"):
-        try:
-            n = int(net.get(kind) or 0)
-        except (TypeError, ValueError):
-            continue
+        n = net.get(kind, 0)
         if n:
             key = "link_" + kind
             out[key] = out.get(key, 0) + n
 
+
+def _tel_absorb_events(out, payload):
     for ev in payload.get("events") or []:
         cat = str(ev.get("cat", "?"))
         name = str(ev.get("ev", "?"))
@@ -1172,7 +1220,7 @@ def _new_code_locked():
 
 
 def _save_locked():
-    """原子写盘；写失败只记日志，不影响内存中的大厅。"""
+    """原子写盘；调用方在失败时负责撤销本次内存变更。"""
     tmp = DATA + ".tmp"
     try:
         parent = os.path.dirname(DATA)
@@ -1184,6 +1232,21 @@ def _save_locked():
         return True
     except Exception as e:
         print("save failed:", e, flush=True)
+        return False
+
+
+def _switch_blocked():
+    """Only the runner that owns this exact release may quiesce admissions."""
+    try:
+        runner_pid = int(os.environ.get("IFZ_RUNNER_PID", "0"))
+        revision = os.environ.get("IFZ_DEPLOYMENT_REVISION", "")
+        root = os.environ.get("IFZ_INSTALL_ROOT") or os.path.dirname(DATA) or "."
+        with open(os.path.join(root, ".deploy", "quiesce.json"), encoding="utf-8") as f:
+            marker = json.load(f)
+        return (runner_pid > 0 and revision
+                and marker.get("runner_pid") == runner_pid
+                and marker.get("revision") == revision)
+    except (OSError, TypeError, ValueError):
         return False
 
 
@@ -1366,6 +1429,8 @@ def _relay_pair(host_peer, guest_peer):
 
 def _claim_relay(peer):
     with _relay_lock:
+        if _switch_blocked():
+            return None, (503, "lobby switching")
         st = _relay_rooms.get(peer.room)
         if peer.role == "host":
             if st is None:
@@ -1751,7 +1816,9 @@ class Handler(BaseHTTPRequestHandler):
             refusal = None
             with _lock:
                 _prune_locked()
-                if len(_rooms) >= MAX_ROOMS:
+                if _switch_blocked():
+                    refusal = ("lobby switching", 503)
+                elif len(_rooms) >= MAX_ROOMS:
                     _count("reject_full")
                     refusal = ("lobby full", 503)
                 elif sum(1 for r in _rooms.values() if r["ip"] == ip) >= MAX_PER_IP:
@@ -1769,7 +1836,9 @@ class Handler(BaseHTTPRequestHandler):
                         "players": body.get("players") if isinstance(body.get("players"), int) else 1,
                         "updated": _now(),
                     }
-                    _save_locked()
+                    if not _save_locked():
+                        del _rooms[code]
+                        refusal = ("room state unavailable", 500)
             if refusal:
                 return self._send({"ok": False, "error": refusal[0]}, refusal[1])
             _count("registrations")
@@ -1872,7 +1941,9 @@ class Handler(BaseHTTPRequestHandler):
                 refusal = ("bad token", 403)
             else:
                 del _rooms[code]
-                _save_locked()
+                if not _save_locked():
+                    _rooms[code] = r
+                    refusal = ("room state unavailable", 500)
         if refusal:
             return self._send({"ok": False, "error": refusal[0]}, refusal[1])
         print("[lobby] unregister " + code, flush=True)

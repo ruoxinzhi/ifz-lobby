@@ -529,6 +529,11 @@ def main(argv=None):
             "would_install": not was_installed,
             "service": "disabled" if not autostart else "pending",
         })
+        runtime = {
+            key: report[key]
+            for key in ("platform", "python", "autostart", "dry_run",
+                        "would_install", "service")
+        }
         if options.dry_run:
             emit_report(report, options.json)
             return 0
@@ -543,6 +548,7 @@ def main(argv=None):
         if not was_installed:
             install_release(root, report["node"], python)
             report = resolve_deployment(root, options.node)
+            report.update(runtime)
         if autostart:
             if platform == "windows":
                 report["service"] = install_windows_autostart(

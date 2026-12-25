@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 from deploy import bootstrap
 from deploy import release
 from deploy import runner
+from deploy import supervisor
 from deploy.runner import canonical_node, idle
 
 
@@ -271,6 +273,77 @@ class ReleaseTest(unittest.TestCase):
                        {"rooms": 0, "relay_rooms": 1, "pairs": 1}, None, {}):
             self.assertFalse(idle(active))
 
+    def test_idle_switch_rechecks_after_quiesce_and_aborts_on_new_work(self):
+        class Process:
+            pid = 4321
+
+        with mock.patch.object(
+                runner, "health",
+                side_effect=[{"rooms": 0, "relay_rooms": 0, "pairs": 0},
+                             {"rooms": 1, "relay_rooms": 0, "pairs": 0}]), \
+             mock.patch.object(runner.release, "request_switch") as request:
+            switched = runner.confirm_idle_switch(
+                self.root, Process(), "a" * 40, "b" * 40, 30811)
+        self.assertFalse(switched)
+        request.assert_not_called()
+        self.assertFalse((self.root / ".deploy/quiesce.json").exists())
+
+    def test_runner_stop_waits_for_supervisor_ack_before_fallback(self):
+        class Process:
+            pid = 7654
+            returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                request = self.root_path / ".deploy/stop-supervisor.json"
+                self.observed = json.loads(request.read_text(encoding="utf-8"))
+                release.atomic_json(
+                    self.root_path / ".deploy/stop-supervisor-ack.json",
+                    {"supervisor_pid": self.pid, "child_pid": 9999, "stopped": True})
+                self.returncode = 0
+                return 0
+
+            def terminate(self):
+                raise AssertionError("acknowledged supervisor should not be terminated")
+
+        process = Process()
+        process.root_path = self.root
+        self.assertTrue(runner.stop_supervisor(self.root, process, "a" * 40))
+        self.assertEqual(process.observed["supervisor_pid"], 7654)
+        self.assertFalse((self.root / ".deploy/stop-supervisor.json").exists())
+
+    def test_supervisor_stop_confirms_child_process_has_exited(self):
+        child = supervisor.Child()
+        child.proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            with mock.patch.object(supervisor, "HEARTBEAT",
+                                   str(self.root / ".supervisor.heartbeat")), \
+                 mock.patch.object(supervisor, "INSTALL_ROOT", str(self.root)):
+                self.assertTrue(child.stop())
+            self.assertIsNotNone(child.proc.poll())
+        finally:
+            if child.proc.poll() is None:
+                child.proc.kill()
+                child.proc.wait(timeout=5)
+
+    def test_accept_keeps_commit_when_old_release_cleanup_fails(self):
+        release.stage_archive(self.root, self.archive())
+        release.initialize(self.root, "noble", "a" * 40)
+        manifest, contents = release.build_package(ROOT, "b" * 40, 2)
+        release.stage_archive(self.root, self.archive(manifest, contents))
+        release.request_switch(self.root, "b" * 40)
+        with mock.patch.object(release, "prune", side_effect=OSError("disk busy")):
+            result = release.accept(self.root, "b" * 40)
+        state = release.load_state(self.root)
+        self.assertEqual(state["current"], "b" * 40)
+        self.assertIsNone(state["pending"])
+        self.assertNotIn("b" * 40, state.get("rejected", {}))
+        self.assertTrue(result["committed"])
+        self.assertIn("old release cleanup failed", result["warning"])
+
     def test_bootstrap_uses_validated_candidate_startup_grace(self):
         config = json.loads(self.files["config/nodes.json"])
         config["common"]["startup_seconds"] = 60
@@ -418,6 +491,7 @@ class ReleaseTest(unittest.TestCase):
                  mock.patch.object(runner.time, "sleep"), \
                  mock.patch.object(runner.subprocess, "Popen", return_value=Process()), \
                  mock.patch.object(runner.signal, "signal"), \
+                 mock.patch.object(runner, "stop_supervisor", return_value=True), \
                  mock.patch.object(runner, "health", side_effect=delayed_health):
                 result = runner.run()
         finally:

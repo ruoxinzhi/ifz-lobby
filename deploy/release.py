@@ -374,7 +374,13 @@ def accept(root, revision):
     project(root, revision)
     state.update(previous=state["current"], current=revision, pending=None)
     save_state(root, state)
-    prune(root)
+    try:
+        prune(root)
+    except Exception as exc:
+        return {"committed": True,
+                "warning": "release committed, old release cleanup failed: %s: %s"
+                           % (type(exc).__name__, str(exc)[:120])}
+    return {"committed": True}
 
 
 def reject(root, revision, reason):

@@ -2,12 +2,15 @@
 import hashlib
 import importlib.util
 import json
+import os
+import re
 import socket
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -39,18 +42,38 @@ class CrossModuleRegressions(unittest.TestCase):
         self.worker.join()
         self.temp.cleanup()
 
-    def request(self, path, payload=None, token=None):
+    def request(self, path, payload=None, token=None, method=None):
         headers = {"Content-Type": "application/json"}
         if token:
             headers["X-Admin-Token"] = token
         request = urllib.request.Request(self.url + path,
             data=None if payload is None else json.dumps(payload).encode(),
-            headers=headers, method="POST" if payload is not None else "GET")
+            headers=headers, method=method or ("POST" if payload is not None else "GET"))
         try:
             with urllib.request.urlopen(request, timeout=3) as response:
                 return response.status, json.load(response)
         except urllib.error.HTTPError as response:
             return response.code, json.load(response)
+
+    def test_published_lobby_hosts_are_in_the_client_allowlist(self):
+        client = ROOT.parent / "ifz-mod-dev" / "modpack" / "src" / "NetServers.cs"
+        if not client.is_file():
+            self.skipTest("client source is unavailable")
+        source = client.read_text(encoding="utf-8")
+        block = source.split("AllowedDomains =", 1)[1].split("};", 1)[0]
+        allowed = set(re.findall(r'"([^"]+)"', block))
+        panel = re.search(r'ApprovedPanelEndpoint = "([^"]+)"', source).group(1)
+        published = json.loads((ROOT / "servers.json").read_text(encoding="utf-8"))["servers"]
+        accepted = []
+        for url in published:
+            parsed = urlsplit(url)
+            host = parsed.hostname or ""
+            exact_panel = "%s://%s" % (parsed.scheme, parsed.netloc) == panel
+            domain_ok = any(host == suffix or host.endswith("." + suffix)
+                            for suffix in allowed)
+            if exact_panel or domain_ok:
+                accepted.append(url)
+        self.assertEqual(accepted, published)
 
     def test_relay_advertises_only_seats_ready_to_pair(self):
         self.request("/api/room", {"name": "available", "port": 7779, "relay": "ABC234"})
@@ -95,6 +118,44 @@ class CrossModuleRegressions(unittest.TestCase):
             room = self.request("/api/rooms")[1]["rooms"][0]
             self.assertEqual((room["code"], room["relay"]), (lease["code"], "" if relay == "" else "ABC234"))
 
+    def test_registration_and_unregister_failures_do_not_claim_success(self):
+        with mock.patch.object(self.lobby, "_save_locked", return_value=False):
+            status, body = self.request("/api/room", {"name": "not durable", "port": 7779})
+        self.assertEqual(status, 500)
+        self.assertFalse(body["ok"])
+        self.assertEqual(self.lobby._rooms, {})
+
+        status, lease = self.request("/api/room", {"name": "durable", "port": 7779})
+        self.assertEqual(status, 200)
+        with mock.patch.object(self.lobby, "_save_locked", return_value=False):
+            status, body = self.request(
+                "/api/room/" + lease["code"] + "?token=" + lease["token"],
+                method="DELETE")
+        self.assertEqual(status, 500)
+        self.assertFalse(body["ok"])
+        self.assertIn(lease["code"], self.lobby._rooms)
+
+    def test_quiesce_marker_blocks_new_rooms_and_relays_for_its_runner(self):
+        marker = self.root / ".deploy" / "quiesce.json"
+        marker.parent.mkdir(parents=True)
+        marker.write_text(json.dumps({
+            "runner_pid": 4242, "supervisor_pid": 4343,
+            "revision": "a" * 40,
+        }), encoding="utf-8")
+        env = {
+            "IFZ_INSTALL_ROOT": str(self.root),
+            "IFZ_RUNNER_PID": "4242",
+            "IFZ_DEPLOYMENT_REVISION": "a" * 40,
+        }
+        with mock.patch.dict(os.environ, env):
+            status, body = self.request("/api/room", {"name": "blocked", "port": 7779})
+            peer = type("Peer", (), {"room": "ABC234", "role": "host"})()
+            slot, refusal = self.lobby._claim_relay(peer)
+        self.assertEqual(status, 503)
+        self.assertFalse(body["ok"])
+        self.assertIsNone(slot)
+        self.assertEqual(refusal, (503, "lobby switching"))
+
     def test_heartbeat_timestamp_is_saved_and_reloaded(self):
         status, lease = self.request("/api/room", {"name": "durable", "port": 7779})
         self.assertEqual(status, 200)
@@ -109,6 +170,45 @@ class CrossModuleRegressions(unittest.TestCase):
         self.lobby._rooms.clear()
         self.lobby._load()
         self.assertIn(lease["code"], self.lobby._rooms)
+
+    def test_summary_uses_latest_cumulative_link_stats_once_per_session(self):
+        session = "ab" * 8
+        payload = lambda direct, epoch: {
+            "v": 1, "session": session,
+            "env": {"mod": "IFZ.ModPack", "os": "Windows", "game": "fixture",
+                    "net": {"epoch": epoch, "direct": direct}},
+            "events": [],
+        }
+        for direct, epoch in ((1, 0), (2, 0), (4, 1)):
+            status, _ = self.request("/api/telemetry", payload(direct, epoch))
+            self.assertEqual(status, 200)
+        summary = self.lobby._tel_summary(1)
+        self.assertEqual(summary["sessions"], 1)
+        self.assertEqual(summary["link_direct"], 6)
+        self.assertEqual(summary["mod"], {"IFZ.ModPack": 1})
+        self.assertIn("sum.link_direct", self.lobby.ADMIN_HTML)
+
+    def test_summary_discards_a_scan_when_telemetry_changes_mid_read(self):
+        session = "ab" * 8
+        body = {
+            "v": 1, "session": session,
+            "env": {"mod": "IFZ.ModPack", "net": {"direct": 1}},
+            "events": [],
+        }
+        self.lobby._tel_store(session, body)
+        original = self.lobby._tel_absorb_events
+        calls = [0]
+
+        def absorb(out, payload):
+            original(out, payload)
+            calls[0] += 1
+            if calls[0] == 1:
+                self.lobby._tel_store("cd" * 8, dict(body, session="cd" * 8))
+
+        with mock.patch.object(self.lobby, "_tel_absorb_events", side_effect=absorb):
+            summary = self.lobby._tel_summary(1)
+        self.assertEqual(summary["sessions"], 2)
+        self.assertGreaterEqual(calls[0], 2)
 
     def test_telemetry_batch_delete_is_all_or_none_when_any_snapshot_changed(self):
         sessions = ["ab" * 8, "cd" * 8]

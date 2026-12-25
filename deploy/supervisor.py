@@ -44,6 +44,8 @@ INSTALL_ROOT = os.environ.get("IFZ_INSTALL_ROOT") or ROOT
 LOG = os.path.join(INSTALL_ROOT, "supervisor.log")
 HEARTBEAT = os.path.join(INSTALL_ROOT, ".supervisor.heartbeat")
 LOCK = os.path.join(INSTALL_ROOT, ".supervisor.lock")
+STOP_REQUEST = os.path.join(INSTALL_ROOT, ".deploy", "stop-supervisor.json")
+STOP_ACK = os.path.join(INSTALL_ROOT, ".deploy", "stop-supervisor-ack.json")
 
 SUPERVISOR_VERSION = "2"
 
@@ -319,8 +321,8 @@ class Child(object):
         return self.proc.pid if self.proc is not None else -1
 
     def stop(self):
-        if not self.alive():
-            return
+        if self.proc is None or self.proc.poll() is not None:
+            return True
         pid = self.proc.pid
         try:
             self.proc.terminate()
@@ -331,8 +333,10 @@ class Child(object):
                 self.proc.wait(timeout=5)
             except Exception:
                 pass
-        log("stopped lobby_server pid=%d" % pid)
+        stopped = self.proc.poll() is not None
+        log(("stopped" if stopped else "failed to stop") + " lobby_server pid=%d" % pid)
         touch_heartbeat(self)
+        return stopped
 
 
 def apply_update(body, url):
@@ -421,6 +425,24 @@ def _on_signal(signum, frame):
     _stopping = True
 
 
+def _stop_request_pid():
+    try:
+        with open(STOP_REQUEST, encoding="utf-8") as handle:
+            return int(json.load(handle).get("supervisor_pid") or 0)
+    except (OSError, TypeError, ValueError):
+        return 0
+
+
+def _write_stop_ack(child):
+    path = STOP_ACK
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump({"supervisor_pid": os.getpid(), "child_pid": child.pid,
+                   "stopped": child.proc is not None and child.proc.poll() is not None},
+                  handle)
+    os.replace(tmp, path)
+
+
 def main():
     os.environ["IFZ_SUPERVISOR_VERSION"] = SUPERVISOR_VERSION
     log("supervisor v%s up | root=%s port=%d check=%ss health=%ss maxrss=%dMB nofile=%s"
@@ -445,8 +467,13 @@ def main():
     next_check = now + 5          # 启动后先自查一次，之后按间隔
     next_beat = now
     fails = 0
+    stop_requested = False
 
     while not _stopping:
+        if _stop_request_pid() == os.getpid():
+            stop_requested = True
+            log("supervisor stopping on runner request")
+            break
         time.sleep(1)
 
         if not child.alive():
@@ -518,10 +545,13 @@ def main():
             deploy_and_verify(body, url, child)
             next_health = time.time() + STARTUP_GRACE
 
-    log("supervisor stopping on signal")
-    child.stop()
+    if not stop_requested:
+        log("supervisor stopping on signal")
+    stopped = child.stop()
     touch_heartbeat(child, "stopped")
-    return 0
+    if stop_requested and stopped:
+        _write_stop_ack(child)
+    return 0 if stopped else 1
 
 
 if __name__ == "__main__":
