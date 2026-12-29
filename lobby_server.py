@@ -565,10 +565,10 @@ function openSession(id){
       data.detail = d;
       $("dtitle").textContent = "会话 " + id.slice(0, 12);
       var env = d.env || {};
-      $("dmeta").innerHTML = [
-        esc(env.mod || "?"), esc(env.os || "?"), esc(env.game || "?"),
+      $("dmeta").textContent = [
+        env.mod || "?", env.os || "?", env.game || "?",
         (env.cores || "?") + " 核", (env.mem_mb || "?") + " MB",
-        esc(env.screen || "?"), "IP " + esc(d.ip || "?"),
+        env.screen || "?", "IP " + (d.ip || "?"),
         d.batches + " 批 / " + d.total + " 条"
       ].join(" · ");
       $("drawer").classList.remove("hidden");
@@ -775,10 +775,10 @@ def _tel_store(session, body):
     folder = os.path.join(TELEMETRY_DIR, day)
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, session + ".jsonl")
-    line = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+    line = (json.dumps(body, ensure_ascii=False, separators=(",", ":")) + os.linesep).encode("utf-8")
     with _tel_lock:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        with open(path, "ab") as f:
+            f.write(line)
         _tel_stats["sessions"].add(day + "/" + session)
         _tel_stats["events"] += len(body.get("events") or [])
         _tel_stats["bytes"] += len(line)
@@ -1068,19 +1068,27 @@ def _tel_summary_scan(days, generation):
                             if session_env is None:
                                 session_env = payload.get("env") or {}
                             net = (payload.get("env") or {}).get("net") or {}
-                            epoch = net.get("epoch")
+                            # A missing observation is not a counter reset. Older batches
+                            # may omit individual link types or the entire network block.
+                            observed_epoch = net.get("epoch")
+                            epoch = observed_epoch if observed_epoch is not None else session_epoch
                             epoch_changed = first_net
                             if first_net:
                                 session_epoch = epoch
                                 first_net = False
-                            elif epoch != session_epoch:
-                                session_epoch = epoch
-                                session_last = {}
-                                epoch_changed = True
+                            elif epoch is not None:
+                                if session_epoch is None:
+                                    session_epoch = epoch
+                                elif epoch != session_epoch:
+                                    session_epoch = epoch
+                                    session_last = {}
+                                    epoch_changed = True
                             for kind in ("direct", "relay", "steam", "fail", "drops"):
+                                if net.get(kind) is None:
+                                    continue
                                 try:
-                                    value = int(net.get(kind) or 0)
-                                except (TypeError, ValueError):
+                                    value = int(net[kind])
+                                except (TypeError, ValueError, OverflowError):
                                     continue
                                 if value < 0:
                                     continue
@@ -1664,6 +1672,9 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         # 精简访问日志，避免心跳把磁盘写爆
         line = fmt % args
+        target = getattr(self, "path", "")
+        if "?" in target:
+            line = line.replace(target, target.partition("?")[0])
         if "/heartbeat" in line:
             return
         print("[lobby] " + line, flush=True)
@@ -1856,6 +1867,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif body.get("token") != r["token"]:
                     refusal = ("bad token", 403)
                 else:
+                    before = r.copy()
                     r["updated"] = _now()
                     if isinstance(body.get("players"), int) and 0 <= body["players"] <= 32:
                         r["players"] = body["players"]
@@ -1864,6 +1876,7 @@ class Handler(BaseHTTPRequestHandler):
                     if "relay" in body:
                         r["relay"] = _clean_relay(body["relay"])
                     if not _save_locked():
+                        _rooms[code] = before
                         refusal = ("room state unavailable", 500)
             if refusal:
                 return self._send({"ok": False, "error": refusal[0]}, refusal[1])

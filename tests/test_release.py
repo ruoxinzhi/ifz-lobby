@@ -288,6 +288,36 @@ class ReleaseTest(unittest.TestCase):
         request.assert_not_called()
         self.assertFalse((self.root / ".deploy/quiesce.json").exists())
 
+    def test_switch_failure_reopens_admission_and_keeps_running(self):
+        free = {"rooms": 0, "relay_rooms": 0, "pairs": 0, "revision": "a" * 40}
+        # A full volume may prevent the failure diagnostic as well as the state write.
+        (self.root / "update.log").mkdir()
+        with mock.patch.object(runner, "health", return_value=free), \
+             mock.patch.object(runner.release, "request_switch", side_effect=OSError("state write failed")):
+            self.assertIsNone(runner.confirm_idle_switch(self.root, mock.Mock(pid=4321), "a" * 40, "b" * 40, 30811))
+        self.assertFalse((self.root / ".deploy/quiesce.json").exists())
+
+    def test_bootstrap_recovers_when_pending_configuration_is_missing(self):
+        release.stage_archive(self.root, self.archive(self.manifest))
+        release.initialize(self.root, "noble", "a" * 40)
+        state = release.load_state(self.root)
+        state["pending"] = "b" * 40
+        release.save_state(self.root, state)
+        launched = []
+
+        def start(command, **kwargs):
+            launched.append(kwargs["env"]["IFZ_RELEASE_REVISION"])
+            bootstrap._stopping = True
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(bootstrap, "_stopping", False), \
+             mock.patch.object(bootstrap.signal, "signal"), \
+             mock.patch.object(bootstrap.subprocess, "Popen", side_effect=start):
+            bootstrap.run(self.root)
+        self.assertEqual(launched, ["a" * 40])
+        self.assertIsNone(release.load_state(self.root)["pending"])
+        self.assertIn("b" * 40, release.load_state(self.root)["rejected"])
+
     def test_runner_stop_waits_for_supervisor_ack_before_fallback(self):
         class Process:
             pid = 7654

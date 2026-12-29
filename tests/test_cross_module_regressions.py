@@ -118,6 +118,38 @@ class CrossModuleRegressions(unittest.TestCase):
             room = self.request("/api/rooms")[1]["rooms"][0]
             self.assertEqual((room["code"], room["relay"]), (lease["code"], "" if relay == "" else "ABC234"))
 
+    def test_failed_heartbeat_does_not_publish_or_later_persist_unconfirmed_route(self):
+        _, lease = self.request("/api/room", {"name": "durable", "port": 7779, "relay": "ABC234"})
+        code = lease["code"]
+        before = dict(self.lobby._rooms[code])
+        heartbeat = {"token": lease["token"], "players": 4, "city": "other", "relay": "XYZ234"}
+        with mock.patch.object(self.lobby, "_save_locked", return_value=False):
+            status, _ = self.request("/api/room/" + code + "/heartbeat", heartbeat)
+        self.assertEqual(status, 500)
+        room = self.request("/api/rooms")[1]["rooms"][0]
+        self.assertEqual((room["players"], room["city"], room["relay"]), (1, "", "ABC234"))
+        self.assertEqual(self.lobby._rooms[code], before)
+        self.assertEqual(self.request("/api/room", {"name": "another", "port": 7780})[0], 200)
+        self.assertEqual(json.loads(Path(self.lobby.DATA).read_bytes())["rooms"][code], before)
+        self.assertEqual(self.request("/api/room/" + code + "/heartbeat", heartbeat)[0], 200)
+        self.assertEqual(self.lobby._rooms[code]["relay"], "XYZ234")
+
+    def test_room_access_logs_keep_status_without_query_values(self):
+        import io
+        from contextlib import redirect_stdout
+        _, lease = self.request("/api/room", {"name": "log fixture", "port": 7779})
+        path = "/api/room/" + lease["code"]
+        output = io.StringIO()
+        with redirect_stdout(output):
+            status, _ = self.request(path + "?token=" + lease["token"], method="DELETE")
+        self.assertEqual(status, 200)
+        self.assertTrue(path in output.getvalue() and "200" in output.getvalue())
+        self.assertFalse("?" in output.getvalue() or lease["token"] in output.getvalue())
+
+    def test_session_detail_renders_untrusted_metadata_as_text(self):
+        self.assertIn('$("dmeta").textContent = [', self.lobby.ADMIN_HTML)
+        self.assertNotIn('$("dmeta").innerHTML', self.lobby.ADMIN_HTML)
+
     def test_registration_and_unregister_failures_do_not_claim_success(self):
         with mock.patch.object(self.lobby, "_save_locked", return_value=False):
             status, body = self.request("/api/room", {"name": "not durable", "port": 7779})
@@ -187,6 +219,28 @@ class CrossModuleRegressions(unittest.TestCase):
         self.assertEqual(summary["link_direct"], 6)
         self.assertEqual(summary["mod"], {"IFZ.ModPack": 1})
         self.assertIn("sum.link_direct", self.lobby.ADMIN_HTML)
+
+    def test_partial_cumulative_link_samples(self):
+        session = "ab" * 8
+        for net in ({"epoch": 1, "direct": 2, "relay": 3}, {"epoch": 1, "relay": 4},
+                    None, {"epoch": 1, "direct": 3, "relay": 4}):
+            self.lobby._tel_store(session, {"env": {"mod": "测试", "net": net}, "events": []})
+        summary = self.lobby._tel_summary(1)
+        self.assertEqual((summary["link_direct"], summary["link_relay"]), (3, 4))
+
+    def test_epoch_appearing_after_local_counters_does_not_recount(self):
+        session = "ab" * 8
+        for net in ({"direct": 2, "relay": 3}, None,
+                    {"epoch": 7, "direct": 3, "relay": 4},
+                    {"epoch": 7, "direct": 4}):
+            self.lobby._tel_store(session, {"env": {"mod": "测试", "net": net}, "events": []})
+        summary = self.lobby._tel_summary(1)
+        self.assertEqual((summary["link_direct"], summary["link_relay"]), (4, 4))
+
+    def test_archive_bytes_count_the_utf8_records_on_disk(self):
+        self.lobby._tel_store("ab" * 8, {"env": {"mod": "测试"}, "events": []})
+        path = next(Path(self.lobby.TELEMETRY_DIR).rglob("*.jsonl"))
+        self.assertEqual(self.lobby._tel_stats["bytes"], path.stat().st_size)
 
     def test_summary_discards_a_scan_when_telemetry_changes_mid_read(self):
         session = "ab" * 8

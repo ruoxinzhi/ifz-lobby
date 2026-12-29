@@ -18,17 +18,20 @@ def log(root, message):
     text = time.strftime("%Y-%m-%d %H:%M:%S ") + message
     print("[release] " + text, flush=True)
     path = root / "update.log"
-    if path.exists() and path.stat().st_size > 2 * 1024 * 1024:
-        os.replace(path, path.with_suffix(".log.1"))
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(text + "\n")
+    try:
+        if path.exists() and path.stat().st_size > 2 * 1024 * 1024:
+            os.replace(path, path.with_suffix(".log.1"))
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+    except OSError as exc:
+        print("[release] cannot write update.log: " + type(exc).__name__, file=sys.stderr, flush=True)
 
 
 def health(port, timeout=2.0):
     try:
         with urllib.request.urlopen("http://127.0.0.1:%d/health" % port, timeout=timeout) as response:
             result = json.load(response)
-        return result if result.get("ok") is True else None
+        return result if isinstance(result, dict) and result.get("ok") is True else None
     except (OSError, ValueError):
         return None
 
@@ -126,14 +129,22 @@ def confirm_idle_switch(root, proc, revision, candidate, port):
     if not idle(health(port)):
         return False
     quiesce = root / ".deploy/quiesce.json"
-    release.atomic_json(quiesce, {
-        "runner_pid": os.getpid(), "supervisor_pid": proc.pid,
-        "revision": revision, "requested_at": time.time(),
-    })
-    if not idle(health(port)):
-        _remove(quiesce)
-        return False
-    release.request_switch(root, candidate)
+    committed = False
+    try:
+        release.atomic_json(quiesce, {
+            "runner_pid": os.getpid(), "supervisor_pid": proc.pid,
+            "revision": revision, "requested_at": time.time(),
+        })
+        if not idle(health(port)):
+            return False
+        release.request_switch(root, candidate)
+        committed = True
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        log(root, "switch not committed (%s); keeping current release" % type(exc).__name__)
+        return None  # revalidate on the next scheduled release check
+    finally:
+        if not committed:
+            _remove(quiesce)
     return True
 
 
@@ -214,12 +225,13 @@ def run():
                     failures += 1
                     next_check = now + min(900, interval * (2 ** min(failures - 1, 3)))
                     log(root, "update check failed (%s); keeping current release" % type(exc).__name__)
-            if candidate and confirm_idle_switch(
-                    root, proc, revision, candidate["revision"], port):
-                log(root, "idle switch requested " + candidate["revision"][:12])
-                return 75
-            elif candidate:
-                log(root, "idle switch abandoned: new work arrived before quiesce")
+            if candidate:
+                switched = confirm_idle_switch(root, proc, revision, candidate["revision"], port)
+                if switched:
+                    log(root, "idle switch requested " + candidate["revision"][:12])
+                    return 75
+                if switched is None:
+                    candidate = None
             time.sleep(0.5)
     finally:
         stopped = stop_supervisor(root, proc, revision)

@@ -167,6 +167,10 @@ python -m ifzops logs altara01 --lines 40 --json
 `.supervisor.heartbeat`、`supervisor.log` 和 `lobby.log` 用于进程与业务排错。
 网络检查失败会继续提供现有服务，按有限退避重试。
 
+### 早期部署验证记录
+
+首次迁移时，三个节点从 `eb70f19` 自动切换到 `2307635`（Actions `47845778543`）。当时每个节点均验证了 7 个并发客人的双向中转、超额拒绝、席位释放和管理鉴权。失败版本回滚在隔离的 Linux 进程中验证。这些记录不代表当前节点状态。完整迁移计划和验收过程可在本仓库用 `git show a2d55c4:docs/AUTOUPDATE-PLAN.md` 查阅。
+
 ## API
 
 ```text

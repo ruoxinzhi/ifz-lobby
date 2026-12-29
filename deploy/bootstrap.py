@@ -57,10 +57,19 @@ def run(root):
             state = release.load_state(root)
             revision = state.get("pending") or state["current"]
             candidate = bool(state.get("pending"))
-            directory = release.release_dir(root, revision)
-            release_config = json.loads(
-                (directory / "config/nodes.json").read_text(encoding="utf-8"))
-            startup_seconds = release_config["common"]["startup_seconds"]
+            try:
+                directory = release.release_dir(root, revision)
+                release_config = json.loads(
+                    (directory / "config/nodes.json").read_text(encoding="utf-8"))
+                startup_seconds = release_config["common"]["startup_seconds"]
+                if type(startup_seconds) is not int or not 10 <= startup_seconds <= 120:
+                    raise ValueError("invalid startup deadline")
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                if not candidate:
+                    raise
+                release.reject(root, revision, "candidate configuration unavailable: " + type(exc).__name__)
+                log("candidate configuration unavailable; rolled back to " + state["current"][:12])
+                continue
             ready = control / "ready.json"
             if ready.exists():
                 ready.unlink()
