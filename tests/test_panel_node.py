@@ -76,10 +76,9 @@ class PanelNodeTest(unittest.TestCase):
         self.assertIn("deploy/panel_start.py", self.manifest["files"])
         self.assertEqual(
             set(config["nodes"]),
-            {"noble", "noble02", "altara01", "windows", "linuxs"},
+            {"noble", "noble02", "windows", "linuxs"},
         )
         self.assertEqual(config["nodes"]["noble02"]["port"], 31037)
-        self.assertEqual(config["nodes"]["altara01"]["port"], 26475)
         self.assertEqual(config["nodes"]["windows"]["port"], 31037)
         self.assertEqual(config["nodes"]["linuxs"]["port"], 31037)
 

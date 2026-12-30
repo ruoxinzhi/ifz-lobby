@@ -141,7 +141,7 @@ class ProvisioningTests(unittest.TestCase):
             self.assertEqual(value["port"], 30811)
             self.assertTrue(value["installed"])
             with self.assertRaisesRegex(ValueError, "different node"):
-                provision.resolve_deployment(root, "altara01")
+                provision.resolve_deployment(root, "noble02")
 
     def test_dry_run_reports_declared_parameters_without_creating_the_target(self):
         with tempfile.TemporaryDirectory(prefix="ifz-provision-") as directory:

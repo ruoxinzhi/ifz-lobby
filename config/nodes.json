@@ -15,17 +15,12 @@
     "node_profiles": {
       "noble": "noble",
       "noble02": "noble02",
-      "altara01": "altara01",
       "windows": "windows",
       "linuxs": "linuxs"
-    },
-    "node_aliases": {
-      "sgp01": "altara01"
     },
     "node_urls": {
       "noble": "http://host.noblehost.cc:30811",
       "noble02": "http://5.175.222.202:31037",
-      "altara01": "http://sg-sgp05.altare.global:26475",
       "windows": "http://mc.yqst.top:31037",
       "linuxs": "http://har.yqst.top:31037"
     }
@@ -33,8 +28,15 @@
   "nodes": {
     "noble": {"port": 30811},
     "noble02": {"port": 31037},
-    "altara01": {"port": 26475, "ssh_port": 25380, "enabled": false},
     "windows": {"port": 31037},
     "linuxs": {"port": 31037}
+  },
+  "disabled_nodes": {
+    "altara01": {
+      "port": 26475,
+      "ssh_port": 25380,
+      "url": "http://sg-sgp05.altare.global:26475",
+      "aliases": ["sgp01"]
+    }
   }
 }

@@ -106,8 +106,6 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual((self.root / "deploy/panel_start.py").read_bytes(),
                          contents["deploy/panel_start.py"])
         self.assertEqual((self.root / "rooms.json").read_bytes(), b"preserved live rooms")
-        self.assertEqual(canonical_node("sgp01", json.loads(contents["config/nodes.json"])),
-                         "altara01")
 
     def test_bridge_rejects_an_incomplete_panel_file_set(self):
         manifest, contents = self.panel_publication()
@@ -171,7 +169,7 @@ class ReleaseTest(unittest.TestCase):
     def test_node_configuration_is_validated_before_switching(self):
         contents = dict(self.files)
         config = json.loads(contents["config/nodes.json"])
-        config["nodes"]["altara01"]["port"] = 25380
+        config["nodes"]["noble"]["port"] = 31037
         contents["config/nodes.json"] = json.dumps(config).encode()
         manifest = copy.deepcopy(self.manifest)
         manifest["files"]["config/nodes.json"] = {
@@ -188,16 +186,36 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             canonical_node("altara01", config)
 
-    def test_retired_altara_identity_maps_to_the_current_profile(self):
+    def test_temporarily_removed_altara_is_not_an_active_node(self):
         config = json.loads(self.files["config/nodes.json"])
-        self.assertEqual(canonical_node("sgp01", config), "altara01")
-        self.assertEqual(canonical_node("altara01", config), "altara01")
+        with self.assertRaises(ValueError):
+            canonical_node("sgp01", config)
+        with self.assertRaises(ValueError):
+            canonical_node("altara01", config)
         with self.assertRaises(ValueError):
             canonical_node("de3", config)
 
+    def test_temporarily_removed_altara_stays_stageable_by_deployed_updaters(self):
+        config = json.loads(self.files["config/nodes.json"])
+        servers = json.loads(self.files["servers.json"])["servers"]
+        active = list(config["nodes"])
+        self.assertNotIn("altara01", active)
+        self.assertEqual(list(config["common"]["node_profiles"]), active)
+        self.assertEqual(list(config["common"]["node_urls"]), active)
+        self.assertEqual(servers, [config["common"]["node_urls"][name] for name in active])
+
+    def test_temporarily_removed_altara_keeps_its_recovery_profile(self):
+        config = json.loads(self.files["config/nodes.json"])
+        self.assertEqual(config["disabled_nodes"]["altara01"], {
+            "aliases": ["sgp01"],
+            "port": 26475,
+            "ssh_port": 25380,
+            "url": "http://sg-sgp05.altare.global:26475",
+        })
+
     def test_accept_and_reject_preserve_the_last_good_release_and_live_data(self):
         release.stage_archive(self.root, self.archive())
-        release.initialize(self.root, "altara01", "a" * 40)
+        release.initialize(self.root, "noble", "a" * 40)
         (self.root / "rooms.json").write_bytes(b"live rooms")
         (self.root / "admin.token").write_bytes(b"private token")
         changed = copy.deepcopy(self.manifest)

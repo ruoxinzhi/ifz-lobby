@@ -44,16 +44,15 @@ Git 提交中的完整文件，检查文件清单、大小、SHA-256、Python �
 |---|---|---|
 | `noble` | `http://host.noblehost.cc:30811` | `/home/container` |
 | `noble02` | `http://5.175.222.202:31037` | `/home/container` |
-| `altara01` | `http://sg-sgp05.altare.global:26475` | `/opt/ifz-lobby` |
 | `windows` | `http://mc.yqst.top:31037` | `C:\ProgramData\IFZ-Lobby` |
 | `linuxs` | `http://har.yqst.top:31037` | `/opt/ifz-lobby` |
 
-Altara 新加坡节点的 SSH 端口是 25380，业务端口是 26475。
+`altara01` 当前暂时停用，恢复资料保存在 `disabled_nodes` 中，不进入活动节点表和对外列表。
 修改业务端口时同时修改 `servers.json`，并先确认托管平台已分配新端口。
 NobleHost 面板节点的 IP 与端口为精确登记值；其他裸 IP 不接受。管理密码和 SSH/SFTP 凭据不进入 GitHub。
 
 `common.node_profiles` 将稳定的 `.node.json` 身份映射到运行 profile，`common.node_urls`
-是公开地址来源，`common.node_aliases` 保留旧节点身份，`common.panel_node` 指定面板首次安装身份。新增或改名 profile 时更新这些
+是公开地址来源，`common.node_aliases` 可选地保留旧节点身份，`common.panel_node` 指定面板首次安装身份。新增或改名 profile 时更新这些
 映射与 `servers.json`；发布校验按数据核对节点和端点，不再把 profile 名称、IP 或端口写死在
 `deploy/release.py`。客户端地址白名单仍独立；新域名或裸 IP 还需通过客户端配置与运维节点白名单。
 新管理节点也需在本地 `ifz-ops` 中登记对应的 SFTP/SSH 通道。
@@ -66,7 +65,7 @@ NobleHost 面板节点的 IP 与端口为精确登记值；其他裸 IP 不接�
 Linux / Linux NAS 将本仓库放入机器后执行：
 
 ```sh
-sudo sh deploy/bootstrap.sh altara01 /opt/ifz-lobby
+sudo sh deploy/bootstrap.sh linuxs /opt/ifz-lobby
 ```
 
 脚本先检测 Python 3.11+；缺失时会尝试 `apt-get`、`dnf`、`yum`、`apk`、`zypper`、
@@ -76,7 +75,7 @@ sudo sh deploy/bootstrap.sh altara01 /opt/ifz-lobby
 
 ```sh
 sudo env IFZ_PORTABLE_PYTHON=/volume1/tools/python3.12/bin/python3 \
-  sh deploy/bootstrap.sh altara01 /opt/ifz-lobby
+  sh deploy/bootstrap.sh linuxs /opt/ifz-lobby
 ```
 
 之后由跨平台 `deploy/provision.py` 校验磁盘与节点配置、安装不可变发布包，并按宿主环境
@@ -87,7 +86,7 @@ Windows 服务器以管理员身份打开 PowerShell 执行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\deploy\bootstrap.ps1 `
-  -Node altara01 -Root C:\ProgramData\IFZ-Lobby
+  -Node windows -Root C:\ProgramData\IFZ-Lobby
 ```
 
 Windows 脚本会检测 Python 3.11+；缺失时优先用 `winget` 安装 Python 3.12，没有 `winget`
@@ -98,11 +97,11 @@ Windows 脚本会检测 Python 3.11+；缺失时优先用 `winget` 安装 Python
 两端都支持只检查不写入的预览，以及不注册自启的安装：
 
 ```sh
-sh deploy/bootstrap.sh altara01 /opt/ifz-lobby --dry-run --json --no-autostart
+sh deploy/bootstrap.sh linuxs /opt/ifz-lobby --dry-run --json --no-autostart
 ```
 
 ```powershell
-.\deploy\bootstrap.ps1 -Node altara01 -Root C:\ProgramData\IFZ-Lobby `
+.\deploy\bootstrap.ps1 -Node windows -Root C:\ProgramData\IFZ-Lobby `
   -DryRun -Json -NoAutostart
 ```
 
@@ -160,7 +159,7 @@ curl --fail http://127.0.0.1:26475/health
 python -m ifzops doctor --json
 python -m ifzops node status --json
 python -m ifzops config fix --json
-python -m ifzops logs altara01 --lines 40 --json
+python -m ifzops logs noble --lines 40 --json
 ```
 
 `update.log` 记录发现、下载、延期和切换；`.deploy/runtime.json` 记录当前更新器；
