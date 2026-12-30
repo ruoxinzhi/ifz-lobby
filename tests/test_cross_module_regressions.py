@@ -118,6 +118,37 @@ class CrossModuleRegressions(unittest.TestCase):
             room = self.request("/api/rooms")[1]["rooms"][0]
             self.assertEqual((room["code"], room["relay"]), (lease["code"], "" if relay == "" else "ABC234"))
 
+    def test_invalid_persisted_rooms_are_ignored_without_breaking_search(self):
+        status, lease = self.request("/api/room", {"name": "healthy", "port": 7779})
+        self.assertEqual(status, 200)
+        path = Path(self.lobby.DATA)
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        healthy = saved["rooms"][lease["code"]]
+        saved["rooms"]["BROKEN"] = {"name": "missing endpoint", "updated": healthy["updated"]}
+        saved["rooms"]["NEG444"] = dict(healthy, name="bad port", port=70000)
+        path.write_text(json.dumps(saved), encoding="utf-8")
+
+        self.lobby._rooms.clear()
+        self.lobby._load()
+
+        status, listing = self.request("/api/rooms")
+        self.assertEqual(status, 200)
+        self.assertEqual([room["code"] for room in listing["rooms"]], [lease["code"]])
+
+    def test_reported_player_count_is_clamped_to_room_capacity(self):
+        status, lease = self.request(
+            "/api/room", {"name": "capped", "port": 7779, "players": -5})
+        self.assertEqual(status, 200)
+        listed = self.request("/api/rooms")[1]["rooms"]
+        self.assertEqual(listed[0]["players"], 1)
+
+        status, _ = self.request(
+            "/api/room/" + lease["code"] + "/heartbeat",
+            {"token": lease["token"], "players": 999})
+        self.assertEqual(status, 200)
+        listed = self.request("/api/rooms")[1]["rooms"]
+        self.assertEqual(listed[0]["players"], 8)
+
     def test_failed_heartbeat_does_not_publish_or_later_persist_unconfirmed_route(self):
         _, lease = self.request("/api/room", {"name": "durable", "port": 7779, "relay": "ABC234"})
         code = lease["code"]

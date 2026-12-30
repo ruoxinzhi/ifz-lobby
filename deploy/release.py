@@ -167,6 +167,9 @@ def validate_configuration(contents):
     for name, node in nodes.items():
         if not isinstance(name, str) or not NODE_ID.fullmatch(name) or not isinstance(node, dict):
             raise ValueError("invalid node profile")
+        enabled = node.get("enabled", True)
+        if type(enabled) is not bool:
+            raise ValueError("invalid node profile")
         port = node.get("port")
         ssh_port = node.get("ssh_port")
         if type(port) is not int or not 1024 <= port <= 65535:
@@ -177,16 +180,17 @@ def validate_configuration(contents):
 
     server_data = json.loads(contents["servers.json"])
     servers = server_data.get("servers") if isinstance(server_data, dict) else None
-    if (not isinstance(servers, list) or len(servers) != len(nodes)
+    active = [name for name, node in nodes.items() if node.get("enabled", True)]
+    if (not isinstance(servers, list) or len(servers) != len(active)
             or any(not isinstance(server, str) for server in servers)
             or len(set(servers)) != len(servers)):
         raise ValueError("discovery endpoints do not match the node profiles")
-    ordered_identities = [reverse[name] for name in nodes]
+    ordered_identities = [reverse[name] for name in active]
     node_urls = common.get("node_urls")
     if node_urls is None:
         # Older packages only stored ports in nodes.json; retain their ordered
         # endpoint list while validating that every endpoint still matches a node.
-        for name, server in zip(nodes, servers):
+        for name, server in zip(active, servers):
             if _endpoint_port(server) != nodes[name]["port"]:
                 raise ValueError("discovery endpoint port does not match its node profile")
     else:

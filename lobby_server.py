@@ -24,6 +24,7 @@ import hmac
 import io
 import ipaddress
 import json
+import math
 import os
 import secrets
 import select
@@ -87,7 +88,6 @@ SERVERS_FILE = os.environ.get(
 DEFAULT_SERVERS = [
     "http://host.noblehost.cc:30811",
     "http://5.175.222.202:31037",
-    "http://sg-sgp05.altare.global:26475",
 ]
 # 条数和长度都限死：玩家端会照单全收，一份被塞了垃圾的列表不该拖慢启动。
 MAX_SERVERS = 8
@@ -631,6 +631,7 @@ MAX_ROOMS = int(os.environ.get("IFZ_LOBBY_MAX", "120"))
 # 网吧/校园网/公司共用出口 IP：3 间太紧，公开后第一批投诉就是这个。默认 8。
 MAX_PER_IP = int(os.environ.get("IFZ_LOBBY_MAX_PER_IP", "8"))
 MAX_NAME = 24
+MAX_PLAYERS = 8
 # 去掉 O/0/I/1 等易混字符
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CODE_LEN = 6
@@ -1265,12 +1266,61 @@ def _load():
             blob = json.load(f)
         raw = blob.get("rooms", {}) if isinstance(blob, dict) else {}
         if isinstance(raw, dict):
+            now = _now()
             _rooms = {c: r for c, r in raw.items()
-                      if isinstance(r, dict) and r.get("updated", 0) >= _now() - TTL}
+                      if _valid_stored_room(c, r, now)}
     except FileNotFoundError:
         pass
     except Exception as e:
         print("load failed:", e, flush=True)
+
+
+def _valid_stored_room(code, room, now):
+    """Reject an incomplete saved row before it can break every room search."""
+    if (not isinstance(code, str) or len(code) != CODE_LEN
+            or any(ch not in CODE_CHARS for ch in code)
+            or not isinstance(room, dict)):
+        return False
+    name = room.get("name")
+    if not isinstance(name, str) or not name or _clean_name(name) != name:
+        return False
+    token = room.get("token")
+    if (not isinstance(token, str) or len(token) != 32
+            or any(ch not in "0123456789abcdef" for ch in token)):
+        return False
+    ip = room.get("ip")
+    if not isinstance(ip, str):
+        return False
+    try:
+        ipaddress.ip_address(ip)
+    except (TypeError, ValueError):
+        return False
+    if not _valid_port(room.get("port")):
+        return False
+    updated = room.get("updated")
+    if (isinstance(updated, bool) or not isinstance(updated, (int, float))
+            or isinstance(updated, float) and not math.isfinite(updated)
+            or updated < now - TTL):
+        return False
+    players = room.get("players", 1)
+    if (isinstance(players, bool) or not isinstance(players, int)
+            or not 1 <= players <= MAX_PLAYERS):
+        return False
+    city = room.get("city", "")
+    if not isinstance(city, str) or _clean_name(city) != city:
+        return False
+    steam = room.get("steam", "")
+    if not isinstance(steam, str) or _clean_steam(steam) != steam:
+        return False
+    relay = room.get("relay", "")
+    if not isinstance(relay, str) or _clean_relay(relay) != relay:
+        return False
+    world_id = room.get("world_id", "")
+    room_id = room.get("room_id", "")
+    if (not _valid_session_id(world_id) or not _valid_session_id(room_id)
+            or bool(world_id) != bool(room_id)):
+        return False
+    return True
 
 
 def _clean_name(value):
@@ -1281,7 +1331,14 @@ def _clean_name(value):
 
 
 def _valid_port(value):
-    return isinstance(value, int) and 1 <= value <= 65535
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535
+
+
+def _clamp_players(value):
+    """Keep display/capacity hints inside the supported eight-player room contract."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 1
+    return max(1, min(MAX_PLAYERS, value))
 
 
 def _valid_session_id(value):
@@ -1844,7 +1901,7 @@ class Handler(BaseHTTPRequestHandler):
                         "steam": _clean_steam(body.get("steam")),
                         "relay": _clean_relay(body.get("relay")),
                         "world_id": world_id, "room_id": room_id,
-                        "players": body.get("players") if isinstance(body.get("players"), int) else 1,
+                        "players": _clamp_players(body.get("players")),
                         "updated": _now(),
                     }
                     if not _save_locked():
@@ -1869,8 +1926,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     before = r.copy()
                     r["updated"] = _now()
-                    if isinstance(body.get("players"), int) and 0 <= body["players"] <= 32:
-                        r["players"] = body["players"]
+                    if "players" in body:
+                        r["players"] = _clamp_players(body["players"])
                     if isinstance(body.get("city"), str):
                         r["city"] = _clean_name(body["city"])[:24]
                     if "relay" in body:

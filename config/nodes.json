@@ -33,7 +33,7 @@
   "nodes": {
     "noble": {"port": 30811},
     "noble02": {"port": 31037},
-    "altara01": {"port": 26475, "ssh_port": 25380},
+    "altara01": {"port": 26475, "ssh_port": 25380, "enabled": false},
     "windows": {"port": 31037},
     "linuxs": {"port": 31037}
   }
