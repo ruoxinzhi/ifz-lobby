@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """IFZ 联机大厅（房间目录服务）。
 
-职责只有一个：保存「房间名 / 房间号 -> 房主地址:端口」的映射，让玩家
-在主菜单就能搜到朋友开的房。**不中转游戏数据**：搜索完成后客人仍然用
-现有的 TCP 直连房主，服务器 347ms 的延迟只影响查房间，不影响战斗手感。
+提供房间目录及可选的 TCP 中转。直连不经过大厅；中转房间用 CONNECT /relay
+配对房主与客人的隧道，按方向透传游戏字节流。
 
 纯 Python 标准库，无第三方依赖。接口：
 
@@ -1377,7 +1376,7 @@ def _clean_relay(value):
 class RelayPeer:
     """一条隧道端点。房主预留 3 条，每条对应一个座位；客人连上来按顺序配对。"""
 
-    __slots__ = ("conn", "addr", "role", "room", "paired", "accepted", "ready", "write_lock", "partner")
+    __slots__ = ("conn", "addr", "role", "room", "paired", "accepted", "ready", "drained", "partner")
 
     def __init__(self, conn, addr, role, room):
         self.conn = conn
@@ -1387,14 +1386,14 @@ class RelayPeer:
         self.paired = False
         self.accepted = False
         self.ready = threading.Event()
-        self.write_lock = threading.Lock()
+        self.drained = threading.Event()
         self.partner = None
         _enable_nodelay(conn)
 
     def send(self, data):
         try:
-            with self.write_lock:
-                self.conn.sendall(data)
+            # Pairing starts after both CONNECT replies. Only the opposite pump writes here.
+            self.conn.sendall(data)
             return True
         except Exception:
             return False
@@ -1458,21 +1457,28 @@ class RelayPeer:
 
 
 def _relay_pump(src, dst):
-    """单向搬运，任一端断开就把两端一起关掉。跑在 do_CONNECT 的线程里，
-    所以 handler 不会返回、socket 不会被 http.server 的 finish() 关掉。"""
+    """Each CONNECT handler owns one direction until both streams finish or one fails."""
     try:
+        buffer = memoryview(bytearray(16 * 1024))
         while True:
-            data = src.conn.recv(65536)
-            if not data:
+            count = src.conn.recv_into(buffer)
+            if not count:
+                # NetLink sends FIN after Bye but still reads outstanding peer frames.
+                # Propagate FIN in order, with the same one-second limit as CloseAfterFlush.
+                dst.conn.shutdown(socket.SHUT_WR)
+                src.drained.set()
+                dst.drained.wait(1.0)
                 break
-            _note_bytes(len(data))
-            if not dst.send(data):
+            _note_bytes(count)
+            if not dst.send(buffer[:count]):
                 break
-    except Exception:
+            # Most uplinks only carry short commands. Grow once for bulk transfers.
+            if count == 16 * 1024 and len(buffer) == count:
+                buffer = memoryview(bytearray(64 * 1024))
+    except OSError:
         pass
     finally:
-        src.close_quiet()
-        dst.close_quiet()
+        src.drained.set()
         src.leave()
         dst.leave()
 

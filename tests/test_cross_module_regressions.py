@@ -7,6 +7,7 @@ import re
 import socket
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -412,6 +413,45 @@ class CrossModuleRegressions(unittest.TestCase):
             worker.join(timeout=2)
         self.assertFalse(worker.is_alive())
         self.assertFalse(path.exists())
+
+    def test_relay_fin_preserves_reverse_traffic_and_releases_the_seat(self):
+        def wait_for_seat(hosts):
+            deadline = time.monotonic() + 2
+            while True:
+                state = self.request("/api/relay?room=ABC234")[1]
+                if (state["hosts"], state["free"], state["guests"]) == (hosts, hosts, 0):
+                    return
+                if time.monotonic() >= deadline:
+                    self.fail("relay seat did not settle: %r" % state)
+                time.sleep(.01)
+
+        def connect(role):
+            client = socket.create_connection(self.server.server_address, timeout=3)
+            self.addCleanup(client.close)
+            client.sendall(b"CONNECT /relay?room=ABC234&role=" + role + b" HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            response = b""
+            while not response.endswith(b"\r\n\r\n"):
+                block = client.recv(2048)
+                self.assertTrue(block)
+                response += block
+            self.assertTrue(response.startswith(b"HTTP/1.1 200 "), response)
+            return client
+
+        host = connect(b"host")
+        # The host advertises its slot only after flushing the 200 response.
+        wait_for_seat(1)
+        guest = connect(b"guest")
+        payload = bytes(range(256)) * 1025
+        host.sendall(payload)
+        host.shutdown(socket.SHUT_WR)
+        with guest.makefile("rb") as stream:
+            self.assertEqual(stream.read(), payload)
+        # FIN ends only the host's send side. A last peer frame is still valid.
+        guest.sendall(b"last reply")
+        guest.shutdown(socket.SHUT_WR)
+        with host.makefile("rb") as stream:
+            self.assertEqual(stream.read(), b"last reply")
+        wait_for_seat(0)
 
     def test_relay_peer_enables_tcp_nodelay_and_stops_pump_on_send_failure(self):
         def tcp_pair():
